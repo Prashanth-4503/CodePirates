@@ -95,6 +95,7 @@ def rubric_score(record, use_laya=True):
                      "turn_id": turn.get("id"), "stage": turn_stage(turn) if turn else None,
                      "case_name": case.get("name"), "run_id": case.get("run_id"), "revision_id": case.get("revision_id"),
                      "source": "Rule-based" if turn else "No evidence",
+                     "calibration": decision.get("profile") if decision else None,
                      "model_check": ("supported" if usable else "abstained" if decision["review"] else "disagreed") if decision else None,
                      "review": bool(decision and not usable), "confidence": decision["confidence"] if decision else None,
                      "laya_suggested_points": None,
@@ -162,7 +163,7 @@ def export(records):
                   "Phase", "Estimator", "Reasoning (included in output)", "Attempt ID"])
     evidence = workbook.create_sheet("Rubric evidence")
     evidence.append(["Candidate", "Criterion", "Points", "Maximum", "Reason", "Prompt excerpt", "Source", "Uncertain model check", "Confidence", "Original points", "Original evaluator",
-                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID", "Evidence check"])
+                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID", "Evidence check", "Calibration profile"])
     reporting_label = {"individual": "Individual assessment", "cohort": "Training cohort",
                        "placement": "Placement drive", "practice": "Practice", "synthetic": "Synthetic"}
     for record in records:
@@ -203,7 +204,7 @@ def export(records):
             evidence.append([record["candidate"], row["label"], row["points"], row["maximum"], row["reason"], row["evidence"],
                              row["source"], row["review"], row["confidence"], (row.get("original") or {}).get("points"), (row.get("original") or {}).get("source"),
                              row.get("stage"), row.get("turn_id"), row.get("case_name"), row.get("run_id"), row.get("revision_id"),
-                             row.get("laya_suggested_points"), row.get("review_reason"), record["id"], row.get("model_check")])
+                             row.get("laya_suggested_points"), row.get("review_reason"), record["id"], row.get("model_check"), row.get("calibration")])
     for sheet in workbook:
         sheet.freeze_panes = "C2"
         sheet.auto_filter.ref = sheet.dimensions

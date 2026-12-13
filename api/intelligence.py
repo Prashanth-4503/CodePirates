@@ -7,9 +7,12 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
+from hashlib import sha256
+from math import ceil
 from functools import lru_cache
 from pathlib import Path
-from threading import BoundedSemaphore, Timer
+from threading import BoundedSemaphore, Lock, Timer
 
 import httpx
 from openai_harmony import (
@@ -195,19 +198,59 @@ class AIError(Exception):
         self.status = status
         self.headers = headers
 
-_groq_retry_at = 0.0
+@dataclass
+class _Cooldown:
+    until: float
+    probing: bool = False
+
+
+_MAX_COOLDOWNS = 1024
+_groq_lock = Lock()
+_groq_cooldowns = {}
+
+
+def _begin_groq_request(scope):
+    with _groq_lock:
+        state = _groq_cooldowns.get(scope)
+        if state is None:
+            return None
+        remaining = state.until - time.monotonic()
+        if remaining > 0 or state.probing:
+            raise AIError("AI capacity is temporarily full. Your draft is saved. Retry shortly.", 429,
+                          {"Retry-After": str(max(1, ceil(remaining)))})
+        state.probing = True
+        return state.until
+
+
+def _groq_rate_limit(scope, value):
+    value = value.strip()
+    delay = max(1, ceil(float(value))) if re.fullmatch(r"[0-9]{1,7}(?:[.][0-9]+)?", value) else 3
+    with _groq_lock:
+        now = time.monotonic()
+        state = _groq_cooldowns.get(scope)
+        if state is not None:
+            # Responses to earlier parallel requests may arrive out of order.
+            state.until = max(state.until, now + delay)
+            delay = ceil(state.until - now)
+        else:
+            if len(_groq_cooldowns) >= _MAX_COOLDOWNS:
+                victim = min((k for k, v in _groq_cooldowns.items() if not v.probing),
+                             key=lambda k: _groq_cooldowns[k].until, default=None)
+                if victim is not None:
+                    del _groq_cooldowns[victim]
+            if len(_groq_cooldowns) < _MAX_COOLDOWNS:
+                _groq_cooldowns[scope] = _Cooldown(now + delay)
+    return AIError("Groq rate limit reached. Wait a moment before sending another request.", 429,
+                   {"Retry-After": str(delay)})
 
 
 def groq_json(messages, key, maximum, model=None):
     model = model or MODEL
-    global _groq_retry_at
-    shared = bool(key and key == os.getenv("GROQ_API_KEY"))
-    remaining = _groq_retry_at - time.monotonic()
-    if shared and remaining > 0:
-        raise AIError("AI capacity is temporarily full. Your draft is saved. Retry shortly.", 429,
-                      {"Retry-After": str(int(remaining) + 1)})
     if not key:
         raise AIError("Set a Groq API key in Provider settings to use live AI.")
+    scope = (sha256(key.encode()).digest(), model)
+    previous_deadline = _begin_groq_request(scope)
+    succeeded = False
     try:
         response = httpx.post("https://api.groq.com/openai/v1/chat/completions", timeout=35,
             headers={"Authorization": f"Bearer {key}"},
@@ -215,11 +258,7 @@ def groq_json(messages, key, maximum, model=None):
                   "response_format": {"type": "json_object"},
                   **({"reasoning_effort": "low", "include_reasoning": False} if model.startswith("openai/gpt-oss") else {})})
         if response.status_code == 429:
-            delay = response.headers.get("Retry-After", "")
-            headers = {"Retry-After": delay} if re.fullmatch(r"[0-9]{1,7}", delay) else None
-            if shared:
-                _groq_retry_at = max(_groq_retry_at, time.monotonic() + (int(delay) if headers else 3))
-            raise AIError("Groq rate limit reached. Wait a moment before sending another request.", 429, headers)
+            raise _groq_rate_limit(scope, response.headers.get("Retry-After", ""))
         if response.status_code in (401, 403):
             raise AIError("Groq rejected the API key or model access. Check Provider settings.")
         response.raise_for_status()
@@ -235,12 +274,20 @@ def groq_json(messages, key, maximum, model=None):
             reply = json.loads(item["message"]["content"] or "")
         except (TypeError, ValueError, KeyError):
             reply = None
+        succeeded = True
         return reply if isinstance(reply, dict) else {}, receipt
     except httpx.TimeoutException as error:
         raise AIError("Groq timed out. Your prompt is saved in the composer so you can retry.", 504) from error
     except (httpx.HTTPError, ValueError, KeyError, IndexError) as error:
         logging.getLogger(__name__).warning("Groq request failed (%s)", type(error).__name__)
         raise AIError("Groq did not complete the request. Try again shortly.") from error
+    finally:
+        if previous_deadline is not None:
+            with _groq_lock:
+                probe = _groq_cooldowns[scope]
+                probe.probing = False
+                if succeeded and probe.until == previous_deadline:
+                    del _groq_cooldowns[scope]
 
 
 def generate(messages, key, maximum, model=None):
@@ -301,7 +348,7 @@ def laya_predict(state, questions, *, wait=2, timeout=55):
 
 def laya_scores(challenge, initial, followup, *, scope=None):
     """Classify each phase independently. Never use model output as a point award."""
-    from . import cache, laya_checks
+    from . import cache, calibration, laya_checks
     from .laya_worker import REVISION
     requested = {row["id"] for row in challenge["rubric"]}
     scores = {}
@@ -322,6 +369,9 @@ def laya_scores(challenge, initial, followup, *, scope=None):
             for key in requested.intersection(keys):
                 check = laya_checks.interpret(result.get(key))
                 if check:
+                    if not os.getenv("LAYA_MODEL"):
+                        check = calibration.classify(result[key], key, text, calibration.WEIGHTS, calibration.CUTOFF)
+                        check["profile"] = calibration.PROFILE
                     scores[key] = check
         except Exception as error:
             logging.getLogger(__name__).warning("Local Laya unavailable (%s)", type(error).__name__)

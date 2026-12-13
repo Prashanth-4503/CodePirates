@@ -209,9 +209,17 @@ New invitations freeze the scoring version alongside the challenge. Older invita
 
 Laya assesses the presence of evidence on partial-credit rows. The local worker reads each phase separately and never receives a reference solution, hidden case, previous score or candidate identity. Checks use the pinned checkpoint and binary questions in api/laya_checks.py. A missing or malformed result, uncertain prediction, model timeout or disagreement cannot change points. Signal confidence describes an individual classifier output. It does not estimate whether a candidate is qualified. The rubric uses English patterns and can miss paraphrases. Validate it against independently graded examples from the intended candidate population before using scores as a hiring cutoff.
 
-Run `python -m api.benchmark_laya` with Laya installed and the checkpoint preloaded. The development and holdout files each contain 20 authored English prompts and 60 binary labels. At the 0.85 threshold the development counts were 19 correct, 1 incorrect and 40 abstentions. Holdout counts were 12 correct, 2 incorrect and 46 abstentions. These are small diagnostic fixtures. No candidate data was used to train a model. The benchmark evaluates evidence detection, not the overall score.
+### Local evidence calibration
 
-The design takes cues from [HackerRank’s repeat-run caching and exact comparisons](https://support.hackerrank.com/articles/6081633644-scoring-for-prompt-engineering-questions) and [CodeSignal’s candidate interaction evidence](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/). ProofLoop keeps the original challenge weights.
+The bundled checkpoint uses a versioned logistic calibration layer. It combines the model log odds with a separate explicit language cue for each criterion. The model and calibrated result must agree. Abstentions, unbound answers and review routes remain inconclusive. No classifier outcome changes marks. Other checkpoints use the legacy gate and cannot inherit fitted parameters.
+
+Run `python -m api.benchmark_laya --fit` with the pinned checkpoint installed to reproduce development calibration. The original samples and former holdout are now the development set (40 prompts, 120 checks). Five folds keep each prompt's checks together. The first threshold with at least 30 decisions and 95% development precision among decisions was 0.80. This is a development selection target, not a production guarantee.
+
+Run `python -m api.benchmark_laya` to compare the two gates on the independently authored English blind set. On 36 new prompts with 108 balanced labels the previous gate returned 19 correct, 1 incorrect and 88 abstentions. The calibrated gate returned 64 correct, 7 incorrect and 37 abstentions. Of 33 positive detections, 32 were correct. Six negative detections missed evidence. CI replays the pinned checkpoint outputs in tests/laya_checkpoint_outputs.json. These figures cover all six evidence categories across the two phases. Live scoring requests only the partial-credit subset. Collect a separate, independently labeled dataset before relying on this signal for hiring. No candidate records were used for fitting.
+
+### Provider recovery
+
+Groq rate limits are tracked per process, key digest and model. The first request after cooldown probes availability. Multiple API replicas can each probe once. The candidate browser backs off with jitter, preserves the original request ID and retries up to three short prompt rate limits. Longer waits retain the draft and expose the cooldown. A failed operation retries lock cleanup against the current database revision. Avoid sizing events on retries alone. Check provider quotas before launch.
 
 ### Redis
 

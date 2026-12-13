@@ -178,10 +178,13 @@ def lock(record, kind, request):
     save(record)
 
 def clear(record):
-    current = store.get("sessions", record["id"])
-    if current and current["operation"] and current["operation"]["id"] == record["operation"]["id"]:
+    for _ in range(4):
+        current = store.get("sessions", record["id"])
+        if not current or (current.get("operation") or {}).get("id") != record["operation"]["id"]:
+            return
         current["operation"] = None
-        store.save_session(current)
+        if store.save_session(current):
+            return
 
 
 def finish_locked(record, finish):
@@ -752,7 +755,7 @@ def corroborate(record):
             for published in current["graded_rubric"]:
                 check = checks.get(published["id"])
                 if check and published["source"] != "Evaluator" and published["points"] == check["points"] and published.get("turn_id") == check.get("turn_id"):
-                    for field in ("source", "model_check", "review", "confidence", "laya_suggested_points", "review_reason"):
+                    for field in ("source", "calibration", "model_check", "review", "confidence", "laya_suggested_points", "review_reason"):
                         published[field] = check[field]
             current["laya_status"] = status
             del current["rubric_job"]

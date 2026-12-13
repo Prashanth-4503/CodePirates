@@ -42,6 +42,7 @@ export type Evidence = {
   turn_id?: string;
   stage?: "build" | "debug";
   case_name?: string;
+  calibration?: string | null;
   model_check?: "supported" | "abstained" | "disagreed" | null;
   laya_suggested_points?: number | null;
   review_reason?: string | null;
@@ -263,6 +264,32 @@ export class RequestError extends Error {
   }
 }
 
+function retrySeconds(response: Response) {
+  const value = response.headers.get("Retry-After");
+  if (!value) return 0;
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : Math.ceil((Date.parse(value) - Date.now()) / 1000);
+  // Avoid overflowing the browser timer and accidentally retrying immediately.
+  return seconds > 0 && seconds < 2_147_482 ? seconds : 0;
+}
+
+function waitForRetry(seconds: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    // Spread simultaneous retries without undercutting the server's minimum.
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, seconds * 1000 + Math.floor(Math.random() * 1000));
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 export async function request<T>(
   path: string,
   options?: {
@@ -300,10 +327,11 @@ export async function request<T>(
     cache: "no-store",
   };
   const url = "/api/v1" + path;
+  options?.signal?.throwIfAborted();
   let response = await fetch(url, init);
-  if (response.status === 503 && response.headers.has("X-ProofLoop-Starting")) {
+  if (response.status === 503 && response.headers.get("X-ProofLoop-Starting") === "1") {
     await response.body?.cancel().catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await waitForRetry(retrySeconds(response) || 2, options?.signal);
     options?.signal?.throwIfAborted();
     response = await fetch(url, init);
   }
@@ -317,7 +345,7 @@ export async function request<T>(
           ? detail.map((item) => item.msg).join(". ")
           : "The request could not be completed.",
       (response.status === 503 && !response.headers.has("X-ProofLoop-Starting")) || response.status === 429
-        ? Number(response.headers.get("Retry-After") || 0)
+        ? retrySeconds(response)
         : 0,
       response.status,
     );
@@ -327,22 +355,30 @@ export async function request<T>(
 
 export async function requestWhenReady<T>(
   path: string,
-  options?: Parameters<typeof request>[1],
+  options?: Parameters<typeof request>[1] & { retryUntil?: number; onCapacityWait?: () => void },
 ) {
+  // Only these candidate writes are deduplicated by the API. A generic 503
+  // can arrive after a write ran, unlike the proxy's explicit startup signal.
+  const method = options?.method?.toUpperCase() ?? "GET";
+  const data = options?.data;
+  const canRetry = method === "GET" || method === "HEAD" || (
+    method === "POST" &&
+    /^\/sessions\/[^/?]+\/(prompt|submit)(?:\?|$)/.test(path) &&
+    data !== null && typeof data === "object" && "request_id" in data &&
+    typeof data.request_id === "string" && data.request_id.trim() !== ""
+  );
   for (let attempt = 0; ; attempt++) {
     try {
       return await request<T>(path, options);
     } catch (error) {
-      if (
-        !(error instanceof RequestError) ||
-        error.status !== 503 ||
-        !error.retryAfter ||
-        attempt >= 8
-      )
-        throw error;
-      await new Promise((resolve) =>
-        setTimeout(resolve, error.retryAfter * 1000),
-      );
+      if (!canRetry || !(error instanceof RequestError) || !error.retryAfter) throw error;
+      const capacityWait = method === "POST" && path.endsWith("/prompt") &&
+        error.status === 429 && error.retryAfter <= 5 && attempt < 3;
+      if (!capacityWait && (error.status !== 503 || attempt >= 8)) throw error;
+      if (options?.retryUntil !== undefined &&
+          performance.now() + (error.retryAfter + 1) * 1000 >= options.retryUntil) throw error;
+      if (capacityWait) options?.onCapacityWait?.();
+      await waitForRetry(error.retryAfter, options?.signal);
     }
   }
 }

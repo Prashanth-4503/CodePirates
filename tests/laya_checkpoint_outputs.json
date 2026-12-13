@@ -1,0 +1,389 @@
+{
+  "checkpoint": "246177e5cb70334c9831c0730864a93c836aac8f",
+  "samples": [
+    {
+      "contract": 0.7753,
+      "constraints": 0.4352,
+      "examples": 0.41,
+      "verification": 0.2261
+    },
+    {
+      "contract": 0.407,
+      "constraints": 0.393,
+      "examples": 0.1433,
+      "verification": 0.314
+    },
+    {
+      "contract": 0.3531,
+      "constraints": 0.1875,
+      "examples": 0.5663,
+      "verification": 0.8886
+    },
+    {
+      "contract": 0.1685,
+      "constraints": 0.898,
+      "examples": 0.804,
+      "verification": 0.1323
+    },
+    {
+      "contract": 0.8105,
+      "constraints": 0.8598,
+      "examples": 0.8878,
+      "verification": 0.8939
+    },
+    {
+      "contract": 0.8937,
+      "constraints": 0.9397,
+      "examples": 0.8161,
+      "verification": 0.7766
+    },
+    {
+      "contract": 0.2295,
+      "constraints": 0.1815,
+      "examples": 0.1316,
+      "verification": 0.1433
+    },
+    {
+      "contract": 0.3313,
+      "constraints": 0.1745,
+      "examples": 0.221,
+      "verification": 0.5187
+    },
+    {
+      "contract": 0.199,
+      "constraints": 0.2955,
+      "examples": 0.254,
+      "verification": 0.2173
+    },
+    {
+      "contract": 0.3654,
+      "constraints": 0.3267,
+      "examples": 0.1725,
+      "verification": 0.3477
+    },
+    {
+      "evidence": 0.928,
+      "focus": 0.2564
+    },
+    {
+      "evidence": 0.1446,
+      "focus": 0.9465
+    },
+    {
+      "evidence": 0.9701,
+      "focus": 0.9357
+    },
+    {
+      "evidence": 0.5337,
+      "focus": 0.2686
+    },
+    {
+      "evidence": 0.7199,
+      "focus": 0.1956
+    },
+    {
+      "evidence": 0.1321,
+      "focus": 0.2658
+    },
+    {
+      "evidence": 0.8185,
+      "focus": 0.9211
+    },
+    {
+      "evidence": 0.7412,
+      "focus": 0.9024
+    },
+    {
+      "evidence": 0.4088,
+      "focus": 0.3098
+    },
+    {
+      "evidence": 0.9279,
+      "focus": 0.4992
+    }
+  ],
+  "holdout": [
+    {
+      "contract": 0.9243,
+      "constraints": 0.4051,
+      "examples": 0.4197,
+      "verification": 0.4357
+    },
+    {
+      "contract": 0.7192,
+      "constraints": 0.8517,
+      "examples": 0.7058,
+      "verification": 0.7957
+    },
+    {
+      "contract": 0.2067,
+      "constraints": 0.9038,
+      "examples": 0.3546,
+      "verification": 0.1295
+    },
+    {
+      "contract": 0.3619,
+      "constraints": 0.259,
+      "examples": 0.2853,
+      "verification": 0.5177
+    },
+    {
+      "contract": 0.6368,
+      "constraints": 0.6581,
+      "examples": 0.1237,
+      "verification": 0.1901
+    },
+    {
+      "contract": 0.197,
+      "constraints": 0.1699,
+      "examples": 0.2965,
+      "verification": 0.2738
+    },
+    {
+      "contract": 0.3126,
+      "constraints": 0.7471,
+      "examples": 0.3461,
+      "verification": 0.6469
+    },
+    {
+      "contract": 0.755,
+      "constraints": 0.1712,
+      "examples": 0.2971,
+      "verification": 0.2742
+    },
+    {
+      "contract": 0.5592,
+      "constraints": 0.3083,
+      "examples": 0.5961,
+      "verification": 0.5346
+    },
+    {
+      "contract": 0.5365,
+      "constraints": 0.4913,
+      "examples": 0.5708,
+      "verification": 0.2997
+    },
+    {
+      "evidence": 0.8931,
+      "focus": 0.1791
+    },
+    {
+      "evidence": 0.3032,
+      "focus": 0.9538
+    },
+    {
+      "evidence": 0.929,
+      "focus": 0.9268
+    },
+    {
+      "evidence": 0.1813,
+      "focus": 0.194
+    },
+    {
+      "evidence": 0.9411,
+      "focus": 0.0736
+    },
+    {
+      "evidence": 0.2597,
+      "focus": 0.5197
+    },
+    {
+      "evidence": 0.1978,
+      "focus": 0.1586
+    },
+    {
+      "evidence": 0.9003,
+      "focus": 0.4673
+    },
+    {
+      "evidence": 0.2106,
+      "focus": 0.0728
+    },
+    {
+      "evidence": 0.8552,
+      "focus": 0.662
+    }
+  ],
+  "blind": [
+    {
+      "contract": 0.6394,
+      "constraints": 0.7073,
+      "examples": 0.614,
+      "verification": 0.7269
+    },
+    {
+      "contract": 0.3349,
+      "constraints": 0.503,
+      "examples": 0.4449,
+      "verification": 0.2009
+    },
+    {
+      "contract": 0.5946,
+      "constraints": 0.6057,
+      "examples": 0.607,
+      "verification": 0.6852
+    },
+    {
+      "contract": 0.3625,
+      "constraints": 0.4666,
+      "examples": 0.5355,
+      "verification": 0.3884
+    },
+    {
+      "contract": 0.6659,
+      "constraints": 0.7904,
+      "examples": 0.795,
+      "verification": 0.8496
+    },
+    {
+      "contract": 0.6216,
+      "constraints": 0.7954,
+      "examples": 0.6094,
+      "verification": 0.8727
+    },
+    {
+      "contract": 0.4204,
+      "constraints": 0.4799,
+      "examples": 0.858,
+      "verification": 0.5353
+    },
+    {
+      "contract": 0.7417,
+      "constraints": 0.5562,
+      "examples": 0.4506,
+      "verification": 0.5692
+    },
+    {
+      "contract": 0.3511,
+      "constraints": 0.5259,
+      "examples": 0.4255,
+      "verification": 0.8664
+    },
+    {
+      "contract": 0.3664,
+      "constraints": 0.6845,
+      "examples": 0.5656,
+      "verification": 0.5343
+    },
+    {
+      "contract": 0.633,
+      "constraints": 0.6802,
+      "examples": 0.6106,
+      "verification": 0.8771
+    },
+    {
+      "contract": 0.3699,
+      "constraints": 0.6447,
+      "examples": 0.6182,
+      "verification": 0.399
+    },
+    {
+      "contract": 0.6478,
+      "constraints": 0.7724,
+      "examples": 0.7352,
+      "verification": 0.635
+    },
+    {
+      "contract": 0.3134,
+      "constraints": 0.5544,
+      "examples": 0.4681,
+      "verification": 0.8758
+    },
+    {
+      "contract": 0.7515,
+      "constraints": 0.5699,
+      "examples": 0.601,
+      "verification": 0.7983
+    },
+    {
+      "contract": 0.6893,
+      "constraints": 0.3442,
+      "examples": 0.1291,
+      "verification": 0.5001
+    },
+    {
+      "contract": 0.7386,
+      "constraints": 0.7106,
+      "examples": 0.7495,
+      "verification": 0.6871
+    },
+    {
+      "contract": 0.6648,
+      "constraints": 0.6287,
+      "examples": 0.6698,
+      "verification": 0.9417
+    },
+    {
+      "evidence": 0.888,
+      "focus": 0.2217
+    },
+    {
+      "evidence": 0.1111,
+      "focus": 0.0719
+    },
+    {
+      "evidence": 0.805,
+      "focus": 0.1487
+    },
+    {
+      "evidence": 0.166,
+      "focus": 0.9407
+    },
+    {
+      "evidence": 0.3285,
+      "focus": 0.071
+    },
+    {
+      "evidence": 0.1508,
+      "focus": 0.1275
+    },
+    {
+      "evidence": 0.4477,
+      "focus": 0.9107
+    },
+    {
+      "evidence": 0.8955,
+      "focus": 0.1697
+    },
+    {
+      "evidence": 0.5774,
+      "focus": 0.3231
+    },
+    {
+      "evidence": 0.3569,
+      "focus": 0.1677
+    },
+    {
+      "evidence": 0.1323,
+      "focus": 0.8193
+    },
+    {
+      "evidence": 0.2761,
+      "focus": 0.2024
+    },
+    {
+      "evidence": 0.7641,
+      "focus": 0.6969
+    },
+    {
+      "evidence": 0.5176,
+      "focus": 0.5471
+    },
+    {
+      "evidence": 0.2797,
+      "focus": 0.1683
+    },
+    {
+      "evidence": 0.8262,
+      "focus": 0.1383
+    },
+    {
+      "evidence": 0.3339,
+      "focus": 0.8446
+    },
+    {
+      "evidence": 0.1162,
+      "focus": 0.0571
+    }
+  ]
+}

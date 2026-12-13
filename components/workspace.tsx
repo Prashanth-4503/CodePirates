@@ -572,6 +572,8 @@ export function Workspace({
         proctor: proctor.pass,
         method: "POST",
         signal: AbortSignal.timeout(95_000),
+        retryUntil: session.deadline * 1000 - clockOffset,
+        onCapacityWait: () => setBusy("AI is busy. Retrying your saved prompt…"),
         data: submissionId
           ? { revision_id: revisionId, stage: session.stage, request_id: submissionId }
           : data,

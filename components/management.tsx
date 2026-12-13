@@ -455,7 +455,7 @@ export function Evaluate({
                   {row.model_check && <small>{row.model_check === "supported" ? "Laya also found this evidence." : row.review_reason}</small>}
                   {row.confidence !== null && (
                     <small>
-                      Laya signal confidence {Math.round(row.confidence * 100)}%
+                      {row.calibration ? "Calibrated evidence signal" : "Laya signal confidence"} {Math.round(row.confidence * 100)}%
                     </small>
                   )}
                   {row.review && row.laya_suggested_points != null && (
