@@ -57,6 +57,40 @@ class AssessmentTests(unittest.TestCase):
                    "visible": True, "lighting_ok": True, **checks()}
         return key, "/v1/sessions/" + key, headers, browser
 
+    @unittest.skipUnless(os.getenv("REDIS_URL"), "Set REDIS_URL for the Redis integration test")
+    def test_public_cache_and_report_revision(self):
+        from api import cache
+        self.assertEqual(cache.status(), "ready")
+        def run(code, adapter, cases, language):
+            return [{**case, "actual": case["expected"], "error": None, "passed": True} for case in cases]
+        self.apply_ai(TEMPLATES[0]["reference"])
+        with patch.object(runner, "evaluate", side_effect=run) as evaluate:
+            for _ in range(2):
+                response = self.client.post(self.sid + "/run", headers=self.headers)
+                self.assertEqual(response.status_code, 200)
+            self.assertEqual(evaluate.call_count, 1)
+            self.assertEqual(response.json()["published_runs"][-1]["label"], "Public tests reused")
+            self.apply_ai(TEMPLATES[0]["reference"], "Return the computed delay, keeping zero for overdue retries.")
+            self.assertEqual(self.client.post(self.sid + "/run", headers=self.headers).status_code, 200)
+            self.assertEqual(evaluate.call_count, 2)
+            with patch.object(grading, "laya_scores", return_value=({}, "unavailable")):
+                result = self.client.post(self.sid + "/submit?final=true", headers=self.headers)
+                self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(evaluate.call_count, 3)
+            self.assertTrue(any(case["hidden"] for case in evaluate.call_args.args[2]))
+        admin = {"X-Workspace-Key": "local-integration-test"}
+        path = "/v1/evaluation"
+        first = self.client.get(path, headers=admin).json()
+        with patch("api.main.summary", side_effect=AssertionError("cache missed")):
+            self.assertEqual(self.client.get(path, headers=admin).json(), first)
+            self.assertEqual(self.client.get(path).status_code, 403)
+        sid = self.sid.rsplit("/", 1)[-1]
+        record = store.get("sessions", sid)
+        record["candidate"] = "Updated candidate"
+        store.save_session(record)
+        fresh = self.client.get(path, headers=admin).json()
+        self.assertEqual(next(r["candidate"] for r in fresh if r["id"] == sid), "Updated candidate")
+
     def test_proctor_check_gates_candidate_actions_and_sets_timer_at_start(self):
         key, path, headers, browser = self.proctored_attempt()
         initial_view = self.client.get(path, headers=headers).json()

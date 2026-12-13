@@ -11,7 +11,7 @@ from huggingface_hub import hf_hub_download, snapshot_download
 from huggingface_hub.errors import LocalEntryNotFoundError
 
 from .intelligence import MODEL, tokenizer, tokenizer_directory
-from .laya_worker import model_reference
+from .laya_worker import model_reference, REVISION
 
 
 def preload_vocab():
@@ -47,6 +47,6 @@ if MODEL.startswith("openai/gpt-oss"):
     tokenizer()
 if not Path(model_reference()).exists():
     # Warming the disk cache should not allocate model tensors during API startup.
-    snapshot_download(model_reference(), allow_patterns=[
+    snapshot_download(model_reference(), revision=REVISION if model_reference() == "convaiinnovations/laya" else None, allow_patterns=[
         "rl_agent_config.json", "model.safetensors", "tokenizer/*", "encoder/*",
     ])

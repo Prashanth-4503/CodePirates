@@ -89,7 +89,7 @@ def schedule_round(cohort_id: str, payload: RoundPlan, request: Request):
     user = accounts.require(request, admin=True)
     workspace = user["workspace_id"]
     name, opens, closes, pool = drives.campaign_plan(workspace, payload.name, payload.opens, payload.closes, [payload.challenge_id])
-    drive_id, encoded = uuid.uuid4().hex, json.dumps(pool)
+    drive_id, encoded = uuid.uuid4().hex, drives.freeze(pool)
     with store.db() as connection:
         cohort = owned_cohort(connection, workspace, cohort_id, lock=True)
         members = connection.execute(store.sql("""

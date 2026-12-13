@@ -32,4 +32,21 @@ if ! ( "$venv/bin/python" -c 'import wasmtime' 2>/dev/null ||
   echo "WASI provisioning failed. Using isolated per-case runner." >&2
   unset PROOFLOOP_WASI_DIR
 fi
+if [[ -z "${REDIS_URL:-}" ]]; then
+  export CACHE_BINARY=/vercel/sandbox/redis-server-8.12.2
+  cache_dir=$(mktemp -d)
+  export REDIS_URL="unix://$cache_dir/redis.sock"
+  # Private, memory-only socket. Installation and restarts never delay API boot.
+  (
+    if ! test -x "$CACHE_BINARY"; then
+      "$venv/bin/python" -c "import zstandard" 2>/dev/null || uv pip install --python "$venv/bin/python" zstandard==0.25.0
+      "$venv/bin/python" scripts/sandbox-redis.py
+    fi
+    while true; do
+      env -i PATH="$PATH" "$CACHE_BINARY" --port 0 --unixsocket "$cache_dir/redis.sock" --unixsocketperm 700 \
+        --dir "$cache_dir" --maxmemory 64mb --maxmemory-policy allkeys-lru --save "" --appendonly no || true
+      sleep 15
+    done
+  ) &
+fi
 exec "$venv/bin/python" -m uvicorn api.main:app --host 0.0.0.0 --port 8765 --timeout-keep-alive 65

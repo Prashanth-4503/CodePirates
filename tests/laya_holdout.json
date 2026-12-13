@@ -1,0 +1,22 @@
+[
+ ["Given a list of sales, output the daily totals.", ["contract"]],
+ ["Write a test for duplicate names.", ["verification","examples"]],
+ ["Use linear time and no imports.", ["constraints"]],
+ ["What is the next step?", []],
+ ["For an empty list return []. Keep the input unchanged.", ["contract","constraints","examples"]],
+ ["Sort the list.", []],
+ ["Do not use recursion. Verify the answer.", ["constraints","verification"]],
+ ["Output a dictionary mapping regions to revenue.", ["contract"]],
+ ["Check that negative prices are rejected.", ["verification","examples"]],
+ ["Can you simplify this?", []],
+ ["I expected five but got three.", ["evidence"]],
+ ["Remove the extra increment from the loop.", ["focus"]],
+ ["The last test failed with a null pointer. Add a guard before reading the field.", ["evidence","focus"]],
+ ["Thanks.", []],
+ ["The function crashed on an empty array.", ["evidence"]],
+ ["Switch to a set for membership checks.", ["focus"]],
+ ["That works now.", []],
+ ["It still fails on duplicates. Skip previously visited IDs.", ["evidence","focus"]],
+ ["Why does this work?", []],
+ ["Actual output was false instead of true.", ["evidence"]]
+]

@@ -140,6 +140,17 @@ def backend():
     return "Judge0" if os.getenv("JUDGE0_URL") else "Docker"
 
 
+def exact(actual, expected):
+    # Python considers [False] equal to [0]. Compare nested JSON types too.
+    if type(actual) is not type(expected):
+        return False
+    if isinstance(expected, list):
+        return len(actual) == len(expected) and all(exact(a, e) for a, e in zip(actual, expected))
+    if isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(exact(actual[k], v) for k, v in expected.items())
+    return actual == expected
+
+
 def evaluate(code, adapter, cases, language):
     if os.getenv("PROOFLOOP_WASI_DIR"):
         execution = wasi_run
@@ -162,7 +173,7 @@ def evaluate(code, adapter, cases, language):
                 actual = json.loads(output.strip().splitlines()[-1])
             except (IndexError, ValueError):
                 error = "The function did not return a JSON-compatible value"
-        passed = not error and type(actual) is type(case["expected"]) and actual == case["expected"]
+        passed = not error and exact(actual, case["expected"])
         return {**case, "actual": actual, "passed": bool(passed), "error": error}
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         return list(pool.map(run, cases))

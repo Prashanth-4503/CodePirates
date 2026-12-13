@@ -103,6 +103,8 @@ async function ensureSandbox(release: string, token: string, races: boolean) {
               ADMIN_ACCESS_KEY: process.env.ADMIN_ACCESS_KEY || "",
               EVALUATOR_ACCESS_KEY: process.env.EVALUATOR_ACCESS_KEY || "",
               PROOFLOOP_AI_KEY_SECRET: process.env.PROOFLOOP_AI_KEY_SECRET || "",
+              REDIS_URL: process.env.REDIS_URL || "",
+              PROOFLOOP_CACHE_SECRET: process.env.PROOFLOOP_CACHE_SECRET || "",
               GROQ_API_KEY: process.env.GROQ_API_KEY || "",
               PROOFLOOP_IMPORT_SQLITE:
                 process.env.PROOFLOOP_IMPORT_SQLITE || "",

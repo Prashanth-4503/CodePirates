@@ -202,3 +202,23 @@ Administrators can select GPT-OSS 20B or 120B in **AI settings**. Verify access 
 **Check event setup** validates the model listing and frozen challenges. It cannot establish throughput. Check actual Groq requests and tokens per minute, daily limits, remaining email credits and runner capacity. For 100 simultaneous first prompts of 1,500 tokens each, plan for at least 100 requests and 150,000 tokens in the first minute alone. Stagger check-in if limits are lower. Run an isolated rehearsal with the intended model and quotas before opening registration.
 
 Workspace staff can resolve finished flagged attempts from **Scorecards**. Check the timeline before acting. A signal by itself is not proof of cheating. Clearance releases a completed score. Rejection or a retest excludes the original score without deleting evidence or points. A disqualified attempt cannot be cleared into a passing score. The decision is final, version-checked and recorded with a private reason. Retests reuse the frozen task, issue a separate seven-day invitation and remain linked in reporting. Check delivery or share the replacement invitation manually. Never share the staff workbook with candidates.
+
+### Rubric v2 and score reproducibility
+
+New invitations freeze the scoring version alongside the challenge. Older invitations and their retests keep v1. Quality uses the initial build instruction. Improvement uses the strongest distinct follow-up, with ties favoring grounded failure analysis and then debugging. Punctuation-only repeats cannot earn improvement credit across stages. The scale is 0, half, or full credit per anchor. The build and debug suites use weighted pass fractions and compare nested JSON types. The maximum remains 40 + 10 + 30 + 20. Token use and suspected misconduct are reported separately.
+
+Laya assesses the presence of evidence on partial-credit rows. The local worker reads each phase separately and never receives a reference solution, hidden case, previous score or candidate identity. Checks use the pinned checkpoint and binary questions in api/laya_checks.py. A missing or malformed result, uncertain prediction, model timeout or disagreement cannot change points. Signal confidence describes an individual classifier output. It does not estimate whether a candidate is qualified. The rubric uses English patterns and can miss paraphrases. Validate it against independently graded examples from the intended candidate population before using scores as a hiring cutoff.
+
+Run `python -m api.benchmark_laya` with Laya installed and the checkpoint preloaded. The development and holdout files each contain 20 authored English prompts and 60 binary labels. At the 0.85 threshold the development counts were 19 correct, 1 incorrect and 40 abstentions. Holdout counts were 12 correct, 2 incorrect and 46 abstentions. These are small diagnostic fixtures. No candidate data was used to train a model. The benchmark evaluates evidence detection, not the overall score.
+
+The design takes cues from [HackerRank’s repeat-run caching and exact comparisons](https://support.hackerrank.com/articles/6081633644-scoring-for-prompt-engineering-questions) and [CodeSignal’s candidate interaction evidence](https://codesignal.com/blog/introducing-ai-assisted-coding-assessments-interviews/). ProofLoop keeps the original challenge weights.
+
+### Redis
+
+Compose provides a private memory-only Redis. The hosted API can start a pinned Redis executable on a private Unix socket. Configure REDIS_URL to use a shared service, with TLS for remote connections. Use the same random PROOFLOOP_CACHE_SECRET (32+ characters) on workers and the API. Otherwise a long proxy secret or process-specific key is used. A key rotation causes cache misses. Database credentials, candidate secrets and timers never come from Redis.
+
+* Public test results are reused for 120 seconds within one attempt, revision, stage, runtime and case list. Execution errors bypass storage. Final submissions and hidden cases always execute.
+* Authorized terminal scorecard lists use a 60-second encrypted cache. Each request checks workspace role and the current record IDs, revisions and grouping in SQL first. Exports always read the database.
+* Local evidence checks reuse identical inputs for 15 minutes within the same workspace or independent attempt. Redis keys are HMACs. Values use authenticated encryption. A cache failure triggers a short bypass and ordinary processing continues.
+
+Use `GET /health` on the API to check the cache state. Run integration tests with REDIS_URL set to a disposable Redis instance.

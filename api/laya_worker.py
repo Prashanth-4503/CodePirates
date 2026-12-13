@@ -7,6 +7,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 
+REVISION = "246177e5cb70334c9831c0730864a93c836aac8f"
+
+
 def model_reference():
     return os.getenv("LAYA_MODEL", "convaiinnovations/laya")
 
@@ -31,8 +34,13 @@ def main():
             return load_state_dict(model, weights, strict=strict, assign=True)
 
         # Scope this compatibility adapter to Laya 0.5.1's loader in this worker.
+        checkpoint = model_reference()
+        if not os.getenv("LAYA_MODEL"):
+            from huggingface_hub import snapshot_download
+            checkpoint = snapshot_download(checkpoint, revision=REVISION, local_files_only=True,
+                                           allow_patterns=["rl_agent_config.json", "model.safetensors", "tokenizer/*", "encoder/*"])
         with patch.object(DecisionModel, "load_state_dict", load_checkpoint):
-            agent = laya.Agent(model_reference(), device="cpu", vegaml=False)
+            agent = laya.Agent(checkpoint, device="cpu", vegaml=False)
 
         class FloatWeight(torch.nn.Module):
             def forward(self, weight):

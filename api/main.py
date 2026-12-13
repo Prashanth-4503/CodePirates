@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
+from . import rubric as scoring_rules, cache, provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
 from .race_updates import RaceUpdates
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
@@ -37,7 +37,7 @@ def initial(challenge, candidate, synthetic=False):
     now = time.time()
     record = {"id": identifier(), "access": secrets.token_urlsafe(32), "candidate": candidate,
               "challenge": copy.deepcopy(challenge), "started": now, "deadline": now + challenge["minutes"] * 60,
-              "stage": "build", "synthetic": synthetic, "code": challenge["starter"],
+              "scoring_version": scoring_rules.VERSION, "stage": "build", "synthetic": synthetic, "code": challenge["starter"],
               "adapter": runner.initial_adapter(challenge["language"]), "events": [], "turns": [], "revisions": [],
               "published_runs": [], "build_results": [], "debug_results": [], "compaction": {"through": 0, "decisions": [], "failures": {}},
               "operation": None}
@@ -319,7 +319,7 @@ def readiness():
 def health():
     runner_name = runner.backend()
     return {"status": "ok", "model": intelligence.MODEL, "provider_configured": bool(os.getenv("GROQ_API_KEY")),
-            "runner": runner_name, "release": os.getenv("PROOFLOOP_RELEASE"),
+            "cache": cache.status(), "runner": runner_name, "release": os.getenv("PROOFLOOP_RELEASE"),
             "database": "postgres" if store.DATABASE_URL else "sqlite"}
 
 
@@ -659,11 +659,18 @@ def _run(key, request, access):
     lock(record, "run", request)
     suite = [row for row in record["challenge"]["cases"] if not row["hidden"] and (record["stage"] != "debug" or row["debug"])]
     try:
-        results = run_suite(record, suite)
+        identity = [record["id"], record["stage"], record["revisions"][-1]["id"],
+                    runner.backend(), record["challenge"]["language"], record["code"], record["adapter"], suite]
+        results = cache.exchange("public", identity)
+        reused = results is not None
+        if not reused:
+            results = run_suite(record, suite)
+            if all(not row.get("error") for row in results):
+                cache.exchange("public", identity, results, ttl=120)
     except Exception:
         clear(record)
         raise
-    return finish_locked(record, lambda current: log_run(current, results, "Public tests run"))
+    return finish_locked(record, lambda current: log_run(current, results, "Public tests reused" if reused else "Public tests run"))
 
 def grade_submission(record, final, automatic=False):
     cases = record["challenge"]["cases"]
@@ -730,7 +737,7 @@ def corroborate(record):
     if not job or job["until"] > time.time() or queued_submission(record):
         return
     owner = identifier()
-    job.update(owner=owner, until=time.time() + 90, attempts=job["attempts"] + 1)
+    job.update(owner=owner, until=time.time() + 130, attempts=job["attempts"] + 1)
     if not store.save_session(record):
         return
     rows, status = grading.rubric_score(record)
@@ -744,8 +751,8 @@ def corroborate(record):
             checks = {r["id"]: r for r in rows}
             for published in current["graded_rubric"]:
                 check = checks.get(published["id"])
-                if check and published["source"] != "Evaluator" and published["points"] == check["points"]:
-                    for field in ("source", "review", "confidence", "laya_suggested_points", "review_reason"):
+                if check and published["source"] != "Evaluator" and published["points"] == check["points"] and published.get("turn_id") == check.get("turn_id"):
+                    for field in ("source", "model_check", "review", "confidence", "laya_suggested_points", "review_reason"):
                         published[field] = check[field]
             current["laya_status"] = status
             del current["rubric_job"]
@@ -984,9 +991,22 @@ ReportSource = Literal["individual", "cohort", "placement", "practice", "synthet
 def evaluation(request: Request, key: AdminKey = None, drive_id: str | None = None,
                source: ReportSource | None = None, group_id: str | None = None):
     scope = workspace_scope(request, key)
-    records = store.evaluation_records(scope, drive_id, source, group_id)
+    args = (scope, drive_id, source, group_id)
+    identity = None
+    if cache.enabled():
+        versions = store.evaluation_records(*args, fingerprint=True)
+        if versions:
+            identity = [args, versions]
+            saved = cache.exchange("reports", identity)
+            if saved is not None:
+                return saved
+    records = store.evaluation_records(*args)
     records.sort(key=lambda pair: pair[0]["started"], reverse=True)
-    return [summary({**expire(row), "report": report}) for row, report in records]
+    result = [summary({**expire(row), "report": report}) for row, report in records]
+    if identity and result and all(row["stage"] in ("complete", "expired", "disqualified")
+                                   and not row["finalizing"] for row in result):
+        cache.exchange("reports", identity, result, ttl=60)
+    return result
 
 @app.get("/v1/evaluation/export.xlsx")
 def download(request: Request, key: AdminKey = None, drive_id: str | None = None,

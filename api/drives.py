@@ -16,7 +16,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel, Field
 
-from . import accounts, notifications, store
+from . import accounts, notifications, rubric, store
 
 router = APIRouter(prefix="/v1")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -260,7 +260,7 @@ def invite_candidate(payload: AssessmentInvitation, request: Request):
     drive_id = uuid.uuid4().hex
     start = int(time.time())
     end = start + 7 * 86400
-    encoded = json.dumps({challenge["id"]: challenge})
+    encoded = freeze({challenge["id"]: challenge})
     candidate = {"name": name, "email": payload.email, "department": "", "external_id": ""}
     with store.db() as connection:
         connection.execute(store.sql("INSERT INTO drives (id, workspace_id, name, opens, closes, challenges) VALUES (?, ?, ?, ?, ?, ?)"),
@@ -270,6 +270,10 @@ def invite_candidate(payload: AssessmentInvitation, request: Request):
         if not user["demo"]:
             notifications.schedule_invitation(connection, code, candidate, challenge["title"], start, end, individual=True)
     return drive_view((drive_id, challenge["title"], start, end, encoded), Counter(invited=1))
+
+
+def freeze(pool):
+    return json.dumps({key: {**task, "scoring_version": rubric.VERSION} for key, task in pool.items()})
 
 
 def add_invite(connection, drive_id, candidate, challenge_id):
@@ -317,7 +321,7 @@ def create_drive(request, data, name, opens, closes, challenge_ids):
     roster = read_roster(data)
     drive_id = uuid.uuid4().hex
     assignments = pick_assignments(pool, len(roster))
-    encoded = json.dumps(pool)
+    encoded = freeze(pool)
     with store.db() as connection:
         connection.execute(store.sql("INSERT INTO drives (id, workspace_id, name, opens, closes, challenges) VALUES (?, ?, ?, ?, ?, ?)"),
                            (drive_id, user["workspace_id"], name, start, end, encoded))
@@ -501,6 +505,7 @@ def redeem(payload, request, response, initialize):
         if not existing:
             challenge = json.loads(challenges)[challenge_id]
             record = initialize(challenge, json.loads(candidate)["name"])
+            record["scoring_version"] = challenge.get("scoring_version", 1)
             from . import provider_settings
             model, encrypted, *_ = provider_settings.read(connection, workspace_id)
             record.update(ai_workspace=workspace_id, ai_model=model, workspace_key=bool(encrypted))

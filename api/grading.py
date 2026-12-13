@@ -6,6 +6,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from . import rubric as rules
 from .intelligence import laya_scores, turn_stage
 
 def fraction(results):
@@ -64,33 +65,41 @@ def rule_levels(initial, followup):
 
 
 def rubric_score(record, use_laya=True):
-    initial, followup = rubric_turns(record["turns"])
-    levels = rule_levels(initial, followup)
+    if record.get("scoring_version", 1) == rules.VERSION:
+        initial, followup = rules.select(record["turns"])
+        levels = {**rules.build_levels(initial.get("prompt", "")),
+                  **rules.improvement_levels(followup or {"prompt": ""})}
+    else:
+        initial, followup = rubric_turns(record["turns"])
+        levels = rule_levels(initial, followup)
     # Only ambiguous (partial credit) anchors need independent corroboration.
     partial = [row for row in record["challenge"]["rubric"] if levels[row["id"]] == 1]
     model, status = {}, "automatic" if use_laya else "synthetic-reference"
     if use_laya and partial:
-        model, status = laya_scores({**record["challenge"], "rubric": partial}, initial, followup)
+        model, status = laya_scores(
+            {"rubric": partial}, initial, followup, scope=record.get("ai_workspace") or record.get("id")
+        )
     rows = []
     for row in record["challenge"]["rubric"]:
         key = row["id"]
         decision = model.get(key)
         improvement = key in ("evidence", "focus")
         turn = followup if improvement else initial
-        corroborated = bool(decision and decision["level"] == levels[key])
+        corroborated = bool(decision and decision.get("signal") == "present")
         usable = bool(turn and corroborated and not decision["review"])
-        level = decision["level"] if usable else levels[key]
+        level = levels[key]
         maximum = 5 if improvement else 10
         case = next(iter(turn.get("evidence", [])), {})
         rows.append({"id": key, "label": row["label"], "points": level * maximum / 2, "maximum": maximum,
                      "reason": row["anchors"][level], "evidence": (turn.get("prompt") or "")[:500],
                      "turn_id": turn.get("id"), "stage": turn_stage(turn) if turn else None,
                      "case_name": case.get("name"), "run_id": case.get("run_id"), "revision_id": case.get("revision_id"),
-                     "source": "Laya" if usable else ("Rule-based" if turn else "No evidence"),
+                     "source": "Rule-based" if turn else "No evidence",
+                     "model_check": ("supported" if usable else "abstained" if decision["review"] else "disagreed") if decision else None,
                      "review": bool(decision and not usable), "confidence": decision["confidence"] if decision else None,
-                     "laya_suggested_points": decision["level"] * maximum / 2 if decision else None,
-                     "review_reason": ("The model abstained or confidence was below the review threshold." if decision["review"]
-                                       else "The model and rubric checks disagreed.") if decision and not usable else None})
+                     "laya_suggested_points": None,
+                     "review_reason": ("No reliable signal from Laya." if decision["review"]
+                                       else "Laya did not identify this evidence.") if decision and not usable else None})
     if status == "laya" and any(row["review"] for row in rows):
         status = "inconclusive"
     return rows, "inconclusive" if status == "review-required" else status
@@ -101,7 +110,7 @@ def score(record):
     improvement = sum(row["points"] for row in rubric if row["id"] in ("evidence", "focus"))
     build = round(30 * fraction(record.get("build_results") or []), 2)
     debug = round(20 * fraction(record.get("debug_results") or []), 2)
-    return {"quality": quality, "improvement": improvement, "build": build, "debug": debug,
+    return {"version": record.get("scoring_version", 1), "quality": quality, "improvement": improvement, "build": build, "debug": debug,
             "total": round(quality + improvement + build + debug, 2), "rubric": rubric,
             "laya": "inconclusive" if record.get("laya_status") == "review-required" else record.get("laya_status", "pending")}
 
@@ -147,13 +156,13 @@ def export(records):
                    "Full-history total (est.)", "Input avoided (est.)", "Cached input (included)", "Debug prompts",
                    "Grading status", "Completion reason", "Ended (UTC)", "Build revision", "Debug revision",
                    "Integrity flags", "Window exits", "Disqualification reason",
-                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review", "Uncertain model checks", "Review status", "Confirmed score /100", "Decision", "Staff reason", "Replacement invitation", "Original attempt"])
+                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review", "Uncertain model checks", "Review status", "Confirmed score /100", "Decision", "Staff reason", "Replacement invitation", "Original attempt", "Rubric version"])
     usage = workbook.create_sheet("Token analytics")
     usage.append(["Candidate", "Request", "Model", "Input", "Output", "Cached input", "Full history estimate", "Compact estimate", "Estimated saved", "Source",
                   "Phase", "Estimator", "Reasoning (included in output)", "Attempt ID"])
     evidence = workbook.create_sheet("Rubric evidence")
     evidence.append(["Candidate", "Criterion", "Points", "Maximum", "Reason", "Prompt excerpt", "Source", "Uncertain model check", "Confidence", "Original points", "Original evaluator",
-                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID"])
+                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID", "Evidence check"])
     reporting_label = {"individual": "Individual assessment", "cohort": "Training cohort",
                        "placement": "Placement drive", "practice": "Practice", "synthetic": "Synthetic"}
     for record in records:
@@ -184,7 +193,7 @@ def export(records):
                        sum(row["review"] for row in result["rubric"]),
                        decision["action"].title() if excluded(record) else "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
                        result["total"] if confirmed else None, decision.get("action"), decision.get("reason"),
-                       decision.get("replacement"), record.get("retest_of")])
+                       decision.get("replacement"), record.get("retest_of"), result["version"]])
         for turn in record["turns"]:
             totals, context = turn["usage"], turn["context"]
             usage.append([record["candidate"], turn["id"], turn["model"], totals["input"], totals["output"], totals["cached"],
@@ -194,7 +203,7 @@ def export(records):
             evidence.append([record["candidate"], row["label"], row["points"], row["maximum"], row["reason"], row["evidence"],
                              row["source"], row["review"], row["confidence"], (row.get("original") or {}).get("points"), (row.get("original") or {}).get("source"),
                              row.get("stage"), row.get("turn_id"), row.get("case_name"), row.get("run_id"), row.get("revision_id"),
-                             row.get("laya_suggested_points"), row.get("review_reason"), record["id"]])
+                             row.get("laya_suggested_points"), row.get("review_reason"), record["id"], row.get("model_check")])
     for sheet in workbook:
         sheet.freeze_panes = "C2"
         sheet.auto_filter.ref = sheet.dimensions

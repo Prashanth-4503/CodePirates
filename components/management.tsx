@@ -430,9 +430,9 @@ export function Evaluate({
           <div className="review-grid">
             <section className="panel review-panel">
               <h2>Rubric evidence</h2>
-              <p>Automatic rubric · {detail.score.laya === "queued" ? "Laya is checking partial credit in the background." :
+              <p>Automatic rubric v{detail.score.version ?? 1} · {detail.score.laya === "queued" ? "Laya is checking partial credit in the background." :
                 detail.score.laya === "unavailable" ? "Laya unavailable. Rubric points stand." :
-                detail.score.rubric.filter(row => row.source === "Laya").length + " criteria corroborated by Laya."}</p>
+                detail.score.rubric.filter(row => row.source === "Laya" || row.model_check === "supported").length + " evidence checks supported by Laya. The rubric sets points."}</p>
               {detail.score.rubric.map((row) => (
                 <div className="rubric-row" key={row.id}>
                   <div>
@@ -452,9 +452,10 @@ export function Evaluate({
                       {row.run_id ? ` · Run ${row.run_id.slice(0, 7)}` : ""}
                     </small>
                   )}
+                  {row.model_check && <small>{row.model_check === "supported" ? "Laya also found this evidence." : row.review_reason}</small>}
                   {row.confidence !== null && (
                     <small>
-                      Laya model confidence {Math.round(row.confidence * 100)}%
+                      Laya signal confidence {Math.round(row.confidence * 100)}%
                     </small>
                   )}
                   {row.review && row.laya_suggested_points != null && (

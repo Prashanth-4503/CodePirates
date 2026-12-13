@@ -1,0 +1,22 @@
+[
+  ["Return the largest integer in the input list.", ["contract"]],
+  ["Make it work.", []],
+  ["Test the empty array and the single item case.", ["verification","examples"]],
+  ["Use only the Python standard library.", ["constraints"]],
+  ["For an empty input return zero. Add a unit test for it.", ["contract","examples","verification"]],
+  ["Return the unique values without sorting.", ["contract","constraints"]],
+  ["I don't understand this task.", []],
+  ["Verify the result against the sample data.", ["verification","examples"]],
+  ["Keep the memory usage constant.", ["constraints"]],
+  ["When attempts run out, return None.", ["contract","examples"]],
+  ["The output is wrong. Please help.", ["evidence"]],
+  ["Replace the truthiness check with an explicit null check.", ["focus"]],
+  ["The empty list test failed. Change the initial total to zero.", ["focus","evidence"]],
+  ["Try again.", []],
+  ["The result was 7 instead of 3.", ["evidence"]],
+  ["The last test passed.", []],
+  ["Fix the parser to ignore blank lines.", ["focus"]],
+  ["It returned None instead of 0. Replace the falsey check with is None.", ["evidence","focus"]],
+  ["Can you explain your approach?", []],
+  ["I got an index error. Guard against an empty array.", ["evidence","focus"]]
+]

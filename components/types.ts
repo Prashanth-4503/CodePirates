@@ -42,12 +42,14 @@ export type Evidence = {
   turn_id?: string;
   stage?: "build" | "debug";
   case_name?: string;
+  model_check?: "supported" | "abstained" | "disagreed" | null;
   laya_suggested_points?: number | null;
   review_reason?: string | null;
   run_id?: string;
   revision_id?: string;
 };
 export type Score = {
+  version?: number;
   quality: number;
   improvement: number;
   build: number;

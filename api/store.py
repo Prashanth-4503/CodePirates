@@ -360,7 +360,7 @@ def integrity_events(session_id):
             WHERE session_id = ? ORDER BY received_at, id
         """), (session_id,))]
 
-def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None):
+def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, *, fingerprint=False):
     query = """
         SELECT s.data, s.revision, d.id, d.name, a.drive_id, c.id, c.name
         FROM sessions s LEFT JOIN session_workspaces scope ON scope.session_id = s.id
@@ -384,6 +384,10 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None):
         query += " AND c.id = ?" if source == "cohort" else " AND d.id = ?"
         params.append(group_id)
     with db() as connection:
+        if fingerprint:
+            # A new attempt, staff decision, changed grouping or any saved revision invalidates the projection.
+            query = query.replace("SELECT s.data,", "SELECT s.id,") + " ORDER BY s.id"
+            return connection.execute(sql(query), params).fetchall()
         rows = connection.execute(sql(query), params).fetchall()
     records = []
     for data, revision, campaign, title, individual, cohort, cohort_name in rows:
