@@ -148,7 +148,7 @@ def status_for(data):
     if record["stage"] in ("complete", "expired", "disqualified"):
         return record["stage"]
     if record["stage"] == "setup" and record["deadline"] > time.time():
-        return "invited"
+        return "setup"
     return "expired" if record["deadline"] <= time.time() else "started"
 
 
@@ -158,7 +158,7 @@ def drive_view(row, status):
     return {
         "id": drive_id, "name": name, "opens": opens, "closes": closes,
         "status": drive_state(opens, closes), "count": sum(status.values()),
-        "started": sum(status.values()) - status["invited"],
+        "started": sum(status.values()) - status["invited"] - status["setup"],
         "completed": status["complete"],
         "challenges": [{"id": key, "title": item["title"]} for key, item in pool.items()],
     }
@@ -335,7 +335,9 @@ def detail(drive_id: str, request: Request):
         roster = [{**json.loads(candidate), "code": code_for_display(code), "challenge_id": challenge_id,
                    "session_id": session_id, "status": status_for(data)}
                   for code, candidate, challenge_id, session_id, data in invite_rows(connection, drive_id)]
-    roster.sort(key=lambda item: (item["name"].casefold(), item["email"]))
+    roster.sort(key=lambda item: (tuple((len(part.lstrip("0")), part.lstrip("0")) if i % 2 else part
+                                         for i, part in enumerate(re.split(r"(\d+)", item["name"].casefold()))),
+                                  item["email"]))
     return {**drive_view(row, Counter(row["status"] for row in roster)), "roster": roster}
 
 
@@ -381,6 +383,41 @@ def qr(drive_id: str, payload: QRInvitation, request: Request):
 
 class CheckIn(BaseModel):
     code: str = Field(min_length=1, max_length=40)
+
+
+class Reissue(CheckIn):
+    reason: str = Field(min_length=5, max_length=200)
+
+
+@router.post("/drives/{drive_id}/reissue")
+def reissue(drive_id: str, payload: Reissue, request: Request):
+    """After identity verification, replace a guest's setup link without adding a seat."""
+    user = accounts.require(request, admin=True)
+    if len(payload.reason.strip()) < 5:
+        raise HTTPException(422, "Enter a reason for replacing this link.")
+    with store.db() as connection:
+        owned_drive(connection, user["workspace_id"], drive_id)
+        code, row = find_invite(connection, payload.code)
+        if row[0] != drive_id or row[9] or not row[8]:
+            raise HTTPException(404, "Guest check-in not found.")
+        data, revision = connection.execute(store.sql("SELECT data, revision FROM sessions WHERE id = ?"),
+                                            (row[8],)).fetchone()
+        record = json.loads(data)
+        if record["stage"] != "setup" or time.time() >= min(row[4], record["deadline"]):
+            raise HTTPException(409, "Only an open system check can be transferred.")
+        replacement = "".join(secrets.choice(CODE_ALPHABET) for _ in range(16))
+        record.update(access=secrets.token_urlsafe(32), checkin_device="unclaimed")
+        record["events"].append({"type": "Organizer replaced setup link", "at": time.time(),
+                                 "organizer_id": user["id"], "reason": payload.reason.strip()})
+        if not connection.execute(store.sql("UPDATE drive_invites SET code = ? WHERE code = ? AND session_id = ?"),
+                                  (replacement, code, record["id"])).rowcount or not connection.execute(store.sql(
+                "UPDATE sessions SET data = ?, revision = revision + 1 WHERE id = ? AND revision = ?"),
+                (json.dumps(record), record["id"], revision)).rowcount:
+            raise HTTPException(409, "The check-in changed. Refresh the roster.")
+        invite_id = accounts.digest(f"assessment_invite:{code}:{json.loads(row[6])['email']}")
+        connection.execute(store.sql("UPDATE email_outbox SET status = 'skipped' WHERE id = ? AND status = 'pending'"),
+                           (invite_id,))
+    return {"code": code_for_display(replacement)}
 
 
 def normalize_code(code):
@@ -484,7 +521,15 @@ def redeem(payload, request, response, initialize):
                 return record
             existing = connection.execute(store.sql("SELECT session_id FROM drive_invites WHERE code = ?"), (code,)).fetchone()[0]
         saved = connection.execute(store.sql("SELECT data, revision FROM sessions WHERE id = ?"), (existing,)).fetchone()
-    record = json.loads(saved[0])
+        record = json.loads(saved[0])
+        if record.get("checkin_device") == "unclaimed":
+            record["checkin_device"] = device
+            if record["stage"] != "setup" or not connection.execute(store.sql("""
+                UPDATE sessions SET data = ?, revision = revision + 1 WHERE id = ? AND revision = ?
+                AND EXISTS (SELECT 1 FROM drive_invites WHERE code = ? AND session_id = ?)
+            """), (json.dumps(record), existing, saved[1], code, existing)).rowcount:
+                raise HTTPException(409, "This link changed or was claimed. Check with the organizer.")
+            return {**record, "_revision": saved[1] + 1}
     if record.get("checkin_device") and record["checkin_device"] != device:
         raise HTTPException(403, "This invitation has already been claimed. Resume in the original browser or contact your organizer.")
     return {**record, "_revision": saved[1]}

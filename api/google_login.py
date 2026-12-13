@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
-from . import accounts, notifications, operations, staff, store
+from . import accounts, capacity, notifications, operations, staff, store
 
 router = APIRouter(prefix="/v1")
 FLOW_COOKIE = "proofloop_google_flow"
@@ -53,7 +53,13 @@ def is_secure(request):
 def start(payload: StartGoogle, request: Request, response: Response):
     if not accounts.google_available():
         raise HTTPException(503, "Google sign-in is unavailable.")
-    accounts.limit(request, "google-start", 20)
+    accounts.limit(request, "google-start", 240)
+    browser = request.cookies.get("proofloop_oauth_browser", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", browser):
+        browser = secrets.token_urlsafe(32)
+        response.set_cookie("proofloop_oauth_browser", browser, max_age=FLOW_TTL, httponly=True,
+                            secure=is_secure(request), samesite="lax", path="/api/v1/account/google")
+    accounts.limit(request, "google-start", 20, subject=browser)
     user_id = None
     if payload.mode == "link":
         user = accounts.require(request)
@@ -142,7 +148,11 @@ def failure(request, flow, code):
 
 
 @router.get("/auth/callback/google")
-def callback(request: Request, state: str = "", code: str = "", error: str = ""):
+async def callback(request: Request, state: str = "", code: str = "", error: str = ""):
+    return await capacity.oauth.call(_callback, request, state, code, error)
+
+
+def _callback(request, state, code, error):
     flow = take_flow(request, state)
     if not flow or error or not code or len(code) > 2048 or not accounts.google_available():
         return failure(request, flow, "cancelled")

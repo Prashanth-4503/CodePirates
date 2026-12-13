@@ -122,6 +122,34 @@ class PlacementTests(unittest.TestCase):
             connection.execute(store.sql("UPDATE drives SET closes = ? WHERE id = ?"), (now - 1, drive_id))
         self.assertEqual(candidate.post("/v1/check-in/begin", json=invite).status_code, 410)
 
+    @patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"})
+    def test_setup_transfer_revokes_old_browser_and_keeps_the_same_attempt(self):
+        drive = "/v1/drives/" + self.make_drive()
+        with store.db() as connection:
+            connection.execute(store.sql("UPDATE drives SET opens = ? WHERE id = ?"),
+                               (int(time.time()) - 60, drive.split("/")[-1]))
+        link = {"code": self.owner.get(drive).json()["roster"][0]["code"]}
+        old, new, other = self.client(), self.client(), self.client()
+        self.register_admin(other, "other@example.test")
+        begin = "/v1/check-in/begin"
+        first = old.post(begin, json=link).json()
+        detail = self.owner.get(drive).json()
+        self.assertEqual((detail["started"], detail["roster"][0]["status"]), (0, "setup"))
+        payload = dict(link, reason="Laptop replacement")
+        self.assertEqual(other.post(drive + "/reissue", json=payload).status_code, 404)
+        replacement = self.owner.post(drive + "/reissue", json=payload).json()
+        self.assertEqual(old.post(begin, json=link).status_code, 404)
+        key = first["session"]["id"]
+        self.assertEqual(old.get("/v1/sessions/" + key, headers={"X-Session-Key": first["access"]}).status_code, 404)
+        second = new.post(begin, json=replacement).json()
+        self.assertEqual(second["session"]["id"], key)
+        self.assertNotEqual(second["access"], first["access"])
+        self.assertEqual(old.post(begin, json=replacement).status_code, 403)
+        record = store.get("sessions", key)
+        record["stage"] = "build"
+        self.assertTrue(store.save_session(record))
+        self.assertEqual(self.owner.post(drive + "/reissue", json=dict(replacement, reason="Retry setup")).status_code, 409)
+
     def test_team_signup_login_and_excel_validation(self):
         invited = self.owner.post("/v1/team/invitations", json={"email": "review@example.test"})
         self.assertEqual(invited.status_code, 201)

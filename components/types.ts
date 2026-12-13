@@ -173,6 +173,7 @@ export type Session = Omit<Summary, "saved" | "token_metrics"> & {
   submission?: {
     id: string;
     state: "working" | "done" | "failed";
+    waiting?: boolean;
     error?: string;
   };
   turns: Turn[];

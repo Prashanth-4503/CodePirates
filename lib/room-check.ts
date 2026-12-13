@@ -43,7 +43,7 @@ export async function photoCanvas(input: File | HTMLVideoElement) {
   }
 }
 
-export async function microphoneTest(stream: MediaStream, audio: AudioContext) {
+export async function microphoneTest(stream: MediaStream, audio: AudioContext, onLevel: (level: number) => void) {
   try {
     await audio.resume();
     const signal = audio.createAnalyser();
@@ -53,7 +53,10 @@ export async function microphoneTest(stream: MediaStream, audio: AudioContext) {
     for (let i = 0; i < 65; i++) {
       await new Promise(resolve => setTimeout(resolve, 100));
       signal.getFloatTimeDomainData(samples);
-      if (samples.some(v => Math.abs(v) > .008) && ++heard >= 2) return true;
+      const peak = samples.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+      onLevel(Math.min(1, peak * 20));
+      if (peak > .008) heard++;
+      if (heard >= 2 && i >= 8) return true;
     }
     return false;
   } finally {

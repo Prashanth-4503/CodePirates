@@ -72,6 +72,7 @@ function Status({ value }: { value: string }) {
           open: "Open",
           closed: "Closed",
           invited: "Invited",
+          setup: "System check",
           started: "In progress",
           complete: "Complete",
           expired: "Expired",
@@ -802,6 +803,32 @@ function DriveOverview({
     const timer = window.setInterval(refresh, 15_000);
     return () => window.clearInterval(timer);
   }, [refresh]);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [transfer, setTransfer] = useState<Invite>();
+  const [reason, setReason] = useState("");
+  const [replacing, setReplacing] = useState(false);
+  const [transferError, setTransferError] = useState("");
+  async function replaceLink() {
+    if (!transfer || replacing) return;
+    setReplacing(true);
+    try {
+      const { code } = await request<{code:string}>("/drives/" + id + "/reissue", {
+        method: "POST", data: { code: transfer.code, reason: reason.trim() },
+      });
+      setTransfer(undefined);
+      setInvite({ ...transfer, code });
+      await refresh();
+    } catch (failure) {
+      setTransferError((failure as Error).message);
+    } finally {
+      setReplacing(false);
+    }
+  }
+  const roster = drive?.roster ?? [];
+  const matches = roster.filter(item => (!status || item.status === status) &&
+    [item.name, item.email, item.external_id, item.department].some(field =>
+      (field || "").toLowerCase().includes(query.trim().toLowerCase())));
   const titles = new Map(drive?.challenges.map(({ id, title }) => [id, title]));
   return (
     <>
@@ -870,9 +897,21 @@ function DriveOverview({
             <div className="dash-card-title">
               <h2>Candidate roster</h2>
               <span>
-                {drive.roster.length}{" "}
-                {drive.roster.length === 1 ? "candidate" : "candidates"}
+                {matches.length} of {roster.length} · {roster.filter(r => r.status === "setup").length} in system check
               </span>
+            </div>
+            <div className="score-report-filters">
+              <label>Find a candidate
+                <input type="search" placeholder="Name, email, ID or department" value={query} onChange={e => setQuery(e.target.value)} />
+              </label>
+              <label>Check-in status
+                <select value={status} onChange={e => setStatus(e.target.value)}>
+                  <option value="">All candidates</option>
+                  <option value="invited">Invited</option><option value="setup">System check</option>
+                  <option value="started">In progress</option><option value="complete">Complete</option>
+                  <option value="expired">Expired</option><option value="disqualified">Disqualified</option>
+                </select>
+              </label>
             </div>
             <div className="dash-table-wrap">
               <table className="dash-table">
@@ -885,7 +924,8 @@ function DriveOverview({
                   </tr>
                 </thead>
                 <tbody>
-                  {drive.roster.map((item) => (
+                  {!matches.length && <tr><td colSpan={4}>No candidates match those filters.</td></tr>}
+                  {matches.map((item) => (
                     <tr key={item.code}>
                       <td>
                         <strong>{item.name}</strong>
@@ -905,6 +945,9 @@ function DriveOverview({
                         >
                           <QrCode size={16} /> View invite
                         </button>
+                        {item.status === "setup" && <button className="table-link" onClick={() => {
+                          setReason(""); setTransferError(""); setTransfer(item);
+                        }}>Replace link</button>}
                       </td>
                     </tr>
                   ))}
@@ -912,6 +955,16 @@ function DriveOverview({
               </table>
             </div>
           </section>
+          {transfer && <Modal title="Replace setup link" close={() => !replacing && setTransfer(undefined)}>
+            <div className="invite-content">
+              <p>Verify {transfer.name} ({transfer.email}) before continuing. The current QR code and browser access will stop working. Share the new link directly. No email will be sent.</p>
+              <label>Reason for transfer
+                <input value={reason} onChange={e => setReason(e.target.value)} maxLength={200} placeholder="Exam computer replaced" />
+              </label>
+              <ErrorBox error={transferError} />
+              <button className="studio-btn accent" disabled={reason.trim().length < 5 || replacing} onClick={replaceLink}>Revoke and replace link</button>
+            </div>
+          </Modal>}
           {invite && origin && (
             <InviteDialog
               drive={drive}

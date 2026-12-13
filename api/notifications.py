@@ -104,7 +104,7 @@ def schedule_phone_review(connection, record):
     recipients = [email for email, role in members if role == "evaluator"] or [email for email, _ in members]
     data = {"workspace_id": workspace_id, "drive_id": drive_id}
     for email in recipients:
-        enqueue(connection, "phone_review", record["id"], email, data)
+        enqueue(connection, "phone_review", f"{drive_id}:{int(time.time()) // 300}", email, data)
 
 
 def assessment_finished(connection, record):
@@ -220,7 +220,7 @@ def message(kind, data):
         link, action = origin + "/workspace", "Review scorecards"
     elif kind == "phone_review":
         subject, tag, title = "Assessment incident needs review", "Evaluator update", "Possible phone detected"
-        intro = ("A camera check detected a possible phone during a proctored assessment. Open the scorecards "
+        intro = ("One or more attempts need review. Alerts are grouped in five-minute intervals. Open the scorecards "
                  "and look for the Phone review badge to see the incident and any available camera still.")
         link = origin + "/workspace?view=scorecards&drive=" + quote(data["drive_id"], safe="")
         action = "Review assessment scorecards"
@@ -350,7 +350,9 @@ def claim(now):
         row = connection.execute(store.sql("""
             UPDATE email_outbox SET claim_id = ?, claim_until = ?, attempts = attempts + 1
             WHERE id = (SELECT id FROM email_outbox WHERE status = 'pending'
-                        AND available_at <= ? AND claim_until <= ? ORDER BY available_at, id LIMIT 1)
+                        AND available_at <= ? AND claim_until <= ? ORDER BY
+                        CASE WHEN kind IN ('assessment_invite','password_reset','team_invite','admin_invite') THEN 0
+                             WHEN kind = 'phone_review' THEN 1 ELSE 2 END, available_at, id LIMIT 1)
               AND status = 'pending' AND claim_until <= ?
             RETURNING id, kind, recipient, data, expires, attempts
         """), (lease, now + 120, now, now, now)).fetchone()

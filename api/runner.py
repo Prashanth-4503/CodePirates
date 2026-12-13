@@ -13,11 +13,15 @@ from threading import BoundedSemaphore
 
 import httpx
 
+from .capacity import setting
+
 class RunnerError(Exception):
     pass
 
 ADAPTER = "def postprocess(result):\n    return result\n"
-RUN_SLOTS = BoundedSemaphore(3)
+
+
+RUN_SLOTS = BoundedSemaphore(setting("PROOFLOOP_CASE_SLOTS", 3, 32))
 
 def files(source, adapter, args, language):
     if language == "javascript":

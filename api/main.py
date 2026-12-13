@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import accounts, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
+from . import accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
 from .race_updates import RaceUpdates
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
@@ -73,11 +73,7 @@ def summary(record, evaluator=True):
     if evaluator:
         usage = grading.token_metrics(record)
         result.update(saved=usage["estimated_saved"], token_metrics=usage)
-        incidents = [e for e in record["events"] if e.get("incident_kind")]
-        result["pending_reviews"] = sum(not e.get("reviews") for e in incidents)
-        result["escalations"] = sum(bool(e.get("reviews")) and e["reviews"][-1]["decision"] == "escalated" for e in incidents)
-        if any(item["incident_kind"] == "phone_visible" and not item.get("reviews") for item in incidents):
-            result["phone_review"] = True
+        result.update(grading.review_counts(record))
         if "report" in record:
             result["report"] = record["report"]
     return result
@@ -99,7 +95,7 @@ def view(record, evaluator=False):
               "debug_counts": counts(record["debug_results"] if expose_results else [])}
     queued = queued_submission(record)
     if queued or record.get("last_submission"):
-        result["submission"] = ({"id": queued["id"], "state": "working"}
+        result["submission"] = ({"id": queued["id"], "state": "working", "waiting": not queued.get("worker")}
                                 if queued else record["last_submission"])
     if evaluator:
         result.update(turns=record["turns"], compaction=record["compaction"], build_results=record["build_results"],
@@ -110,7 +106,7 @@ def view(record, evaluator=False):
                             "usage": {key: turn["usage"][key] for key in ("input", "output")}} for turn in record["turns"]]
         if record["stage"] == "setup" or record.get("completion_reason") == "not_started":
             result.update(code="", adapter="", revisions=[], challenge={**result["challenge"], "description": "", "cases": []})
-        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews")}
+        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id") and not (key == "reason" and "organizer_id" in item)}
                             for item in result["events"]]
     return result
 
@@ -271,8 +267,9 @@ async def lifespan(app):
     app.state.race_updates = RaceUpdates()
     race_relay = asyncio.create_task(app.state.race_updates.relay(store.DATABASE_URL))
     mail_worker = asyncio.create_task(notifications.worker()) if notifications.mail_mode() != "disabled" else None
-    assessment_workers = ([asyncio.create_task(assessment_worker(kind)) for kind in ("deadline", "submission", "evidence")]
-                          if os.getenv("PROOFLOOP_ASSESSMENT_WORKER") != "0" else [])
+    assessment_workers = []
+    if os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") == "1":
+        assessment_workers = start_assessment_workers()
     try:
         yield
     finally:
@@ -492,16 +489,18 @@ def proctor_heartbeat(key: str, payload: proctoring.BrowserCheck, request: Reque
 def proctor_incident(key: str, payload: proctoring.Incident, request: Request, access: CandidateKey = None):
     for _ in range(4):
         record = session(key, access, request)
+        if any(row.get("incident_id") == payload.id for row in record["events"]):
+            return {"session": view(record), "receipt": "duplicate"}
         if (not record.get("proctor") or record["stage"] not in proctoring.ACTIVE_STAGES
                 or time.time() >= record["deadline"] or not proctoring.valid_pass(record, request, allow_expired=True)):
-            return {"session": view(record)}
+            return {"session": view(record), "receipt": "stale"}
         evidence = proctoring.register(record, payload, time.time())
         if not evidence:
-            return {"session": view(record)}
+            return {"session": view(record), "receipt": "suppressed"}
         if store.save_session(record, notify_completion=record["stage"] == "disqualified",
                               media=evidence if isinstance(evidence, list) else (),
                               notify_phone_review=payload.kind == "phone_visible"):
-            return {"session": view(record)}
+            return {"session": view(record), "receipt": "saved"}
     raise HTTPException(409, "The incident could not be saved. Try again.")
 
 def public_results(rows):
@@ -535,7 +534,11 @@ def estimate(key: str, payload: Prompt, request: Request, access: CandidateKey =
             "budget": {"can_send": quote["can_send"]}}
 
 @app.post("/v1/sessions/{key}/prompt")
-def prompt(key: str, payload: Prompt, request: Request, access: CandidateKey = None, groq_key: GroqKey = None):
+async def prompt(key: str, payload: Prompt, request: Request, access: CandidateKey = None, groq_key: GroqKey = None):
+    return await capacity.prompts.call(_prompt, key, payload, request, access, groq_key)
+
+
+def _prompt(key, payload, request, access, groq_key):
     record = session(key, access, request)
     if payload.request_id and any(turn.get("request_id") == payload.request_id for turn in record["turns"]):
         return view(record)
@@ -610,7 +613,11 @@ def log_run(record, rows, label):
     event(record, label, run_id=run["id"], revision_id=run["revision_id"])
 
 @app.post("/v1/sessions/{key}/run")
-def run(key: str, request: Request, access: CandidateKey = None):
+async def run(key: str, request: Request, access: CandidateKey = None):
+    return await capacity.public_runs.call(_run, key, request, access)
+
+
+def _run(key, request, access):
     record = session(key, access, request)
     lock(record, "run", request)
     suite = [row for row in record["challenge"]["cases"] if not row["hidden"] and (record["stage"] != "debug" or row["debug"])]
@@ -674,7 +681,7 @@ def queue_submission(record, request_id, final, automatic=False):
 
 
 def process_due_assessments(kind):
-    keys = store.due_assessments(kind, time.time(), limit=1 if kind == "submission" else 12)
+    keys = store.due_assessments(kind, time.time(), limit=1 if kind == "submission" else 128)
     for key in keys:
         try:
             record = store.get("sessions", key)
@@ -687,6 +694,53 @@ def process_due_assessments(kind):
         except Exception:
             logger.exception("Could not process a due assessment.")
     return len(keys)
+
+
+def start_assessment_workers():
+    return [asyncio.create_task(assessment_worker(kind)) for kind in ("deadline", "evidence")] + [
+        asyncio.create_task(submission_dispatcher())
+    ]
+
+
+async def submission_dispatcher():
+    # The DB is the queue. Only claim jobs that can run now. The revision CAS in
+    # process_submission arbitrates competing replicas and recovers expired leases.
+    from concurrent.futures import ThreadPoolExecutor
+    slots = capacity.setting("PROOFLOOP_GRADERS", 4, 16)
+    pool = ThreadPoolExecutor(max_workers=slots, thread_name_prefix="grader")
+    active = {}
+    loop = asyncio.get_running_loop()
+
+    def grade(key):
+        try:
+            record = store.get("sessions", key)
+            if record and (operation := queued_submission(record)):
+                process_submission(key, operation["id"])
+        except Exception:
+            logger.exception("Submission failed. The durable job will be retried.")
+
+    try:
+        while True:
+            active = {k: f for k, f in active.items() if not f.done()}
+            if len(active) < slots:
+                try:
+                    keys = await asyncio.to_thread(store.due_assessments, "submission", time.time(), slots * 2)
+                except Exception:
+                    logger.exception("Could not read the grading queue")
+                    await asyncio.sleep(2)
+                    continue
+                for key in keys:
+                    if key not in active:
+                        active[key] = loop.run_in_executor(pool, grade, key)
+                    if len(active) == slots:
+                        break
+            if active:
+                await asyncio.wait(active.values(), timeout=0.35 if len(active) < slots else 2,
+                                   return_when=asyncio.FIRST_COMPLETED)
+            else:
+                await asyncio.sleep(0.5)
+    finally:
+        await asyncio.to_thread(pool.shutdown, wait=True)
 
 
 async def assessment_worker(kind):
@@ -703,6 +757,9 @@ async def assessment_worker(kind):
             await asyncio.sleep(10)
 
 def schedule_submission(tasks, record):
+    # A synchronous fallback for installations explicitly disabling the worker.
+    if os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") != "0":
+        return
     operation = queued_submission(record)
     if operation and operation["until"] <= time.time():
         tasks.add_task(process_submission, record["id"], operation["id"])

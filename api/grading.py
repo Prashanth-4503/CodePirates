@@ -107,6 +107,14 @@ def token_metrics(record):
             "estimated_saved": saved, "estimated_full_history_total": total + saved,
             "debug_prompts": sum(turn_stage(turn) == "debug" for turn in turns)}
 
+def review_counts(record):
+    incidents = [e for e in record["events"] if e.get("incident_kind")]
+    pending = [e for e in incidents if not e.get("reviews")]
+    return dict(pending_reviews=len(pending),
+                escalations=sum(bool(e.get("reviews")) and e["reviews"][-1]["decision"] == "escalated" for e in incidents),
+                phone_review=any(e["incident_kind"] == "phone_visible" for e in pending))
+
+
 def export(records):
     workbook = Workbook()
     scores = workbook.active
@@ -115,7 +123,7 @@ def export(records):
                    "Full-history total (est.)", "Input avoided (est.)", "Cached input (included)", "Debug prompts",
                    "Grading status", "Completion reason", "Ended (UTC)", "Build revision", "Debug revision",
                    "Integrity flags", "Window exits", "Disqualification reason",
-                   "Assessment type", "Group", "Round"])
+                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review"])
     usage = workbook.create_sheet("Token analytics")
     usage.append(["Candidate", "Request", "Model", "Input", "Output", "Cached input", "Full history estimate", "Compact estimate", "Estimated saved", "Source",
                   "Phase", "Estimator", "Reasoning (included in output)"])
@@ -138,13 +146,15 @@ def export(records):
                   "Provisional")
         points = ([None] * 5 if status == "Disqualified" else [result[k] for k in ("quality", "improvement", "build", "debug", "total")])
         proctor = record.get("proctor") or {}
+        reviews = review_counts(record)
         scores.append([record["candidate"], record["challenge"]["title"], record["stage"], *points,
                        metrics["total"], record["challenge"]["budget"], record["synthetic"], result["laya"],
                        metrics["estimated_full_history_total"], metrics["estimated_saved"], metrics["cache_hits"], metrics["debug_prompts"],
                        status, record.get("completion_reason"), datetime.fromtimestamp(ended, timezone.utc).isoformat() if ended else None,
                        record.get("build_revision"), record.get("debug_revision"),
                        proctor.get("flags"), proctor.get("exits"), proctor.get("reason") if status == "Disqualified" else None,
-                       reporting_label.get(report.get("source")), report.get("group_name"), report.get("round_name")])
+                       reporting_label.get(report.get("source")), report.get("group_name"), report.get("round_name"),
+                       record["id"], reviews["pending_reviews"], reviews["escalations"], reviews["phone_review"]])
         for turn in record["turns"]:
             totals, context = turn["usage"], turn["context"]
             usage.append([record["candidate"], turn["id"], turn["model"], totals["input"], totals["output"], totals["cached"],

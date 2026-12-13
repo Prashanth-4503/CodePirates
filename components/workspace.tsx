@@ -647,7 +647,7 @@ export function Workspace({
   const runningLabel =
     busy ||
     (session.submission?.state === "working"
-      ? "Submission received. Evaluating your revision…"
+      ? session.submission.waiting ? "Revision saved. Waiting for a grader…" : "Revision saved. Running checks…"
       : session.busy
         ? "Waiting for the assessment to finish…"
         : "");

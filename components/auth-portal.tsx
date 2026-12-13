@@ -284,6 +284,10 @@ export function AuthPortal({
                           ? "Sign in with the email your training team invited."
                           : `Your access is open, ${checked.candidate}.`}
                   </p>
+                  {checked.status === "open" && checked.can_start !== false && (
+                    <p>All work stops at closing time, even if you start late.
+                      {!checked.training && " Use your exam computer. This invitation locks to the browser where you begin."}</p>
+                  )}
                   <dl>
                     <dt>Opens</dt>
                     <dd>{dateTime(checked.opens)}</dd>

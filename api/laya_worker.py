@@ -17,7 +17,6 @@ def main():
         Path("/proc/self/oom_score_adj").write_text("750")
     except OSError:
         pass
-    state, questions = json.load(sys.stdin)
     with redirect_stdout(sys.stderr):
         import laya
         import torch
@@ -47,8 +46,12 @@ def main():
                     torch.nn.utils.parametrize.register_parametrization(
                         layer, name, FloatWeight(), unsafe=True,
                     )
-        answers = agent.predict(state, questions)["answers"]
-    json.dump(answers, sys.stdout)
+    for line in sys.stdin:
+        state, questions = json.loads(line)
+        with redirect_stdout(sys.stderr):
+            answers = agent.predict(state, questions)["answers"]
+        print(json.dumps(answers), flush=True)
+        del state, questions, answers, line
 
 
 if __name__ == "__main__":

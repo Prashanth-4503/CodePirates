@@ -244,9 +244,9 @@ class ClientTrainingTests(unittest.TestCase):
         self.addCleanup(sheets.close)
         exports = list(sheets["Scorecards"].values)
         self.assertEqual(len(exports), 3)
-        self.assertEqual({row[-3] for row in exports[1:]}, {"Training cohort"})
-        self.assertEqual({row[-2] for row in exports[1:]}, {"Engineering bootcamp"})
-        self.assertEqual({row[-1] for row in exports[1:]}, {"Baseline", "Follow-up"})
+        self.assertEqual({row[exports[0].index("Assessment type")] for row in exports[1:]}, {"Training cohort"})
+        self.assertEqual({row[exports[0].index("Group")] for row in exports[1:]}, {"Engineering bootcamp"})
+        self.assertEqual({row[exports[0].index("Round")] for row in exports[1:]}, {"Baseline", "Follow-up"})
 
     def test_admin_generates_and_publishes_validated_workspace_challenge(self):
         owner = self.admin("authoring-owner")

@@ -163,6 +163,9 @@ export function Evaluate({
   const selected = group
     ? sourceRows.filter((row) => row.report?.group_id === group)
     : sourceRows;
+  const [reviewFilter, setReviewFilter] = useState("");
+  const visible = selected.filter(r => !reviewFilter || (reviewFilter === "pending" ? r.pending_reviews :
+    reviewFilter === "phone" ? r.phone_review : r.escalations));
   const complete = selected.filter(hasFinalScore);
   const average = complete.length
     ? complete.reduce((sum, r) => sum + r.score.total, 0) / complete.length
@@ -362,8 +365,8 @@ export function Evaluate({
                 <strong>{format(detail.token_metrics.debug_prompts)}</strong>
               </div>
             )}
-            <Pill tone={detail.synthetic ? "amber" : "green"}>
-              {detail.synthetic ? "Synthetic" : "Live session"}
+            <Pill tone={detail.synthetic || detail.stage === "disqualified" ? "amber" : watchReview ? "green" : ""}>
+              {detail.synthetic ? "Synthetic" : detail.busy ? "Grading" : stageName(detail.stage)}
             </Pill>
           </div>
           {detail.stage !== "disqualified" && <ScoreTiles score={detail.score} />}
@@ -600,7 +603,15 @@ export function Evaluate({
             <div className="management-head">
               <div>
                 <h2>Candidate scorecards</h2>
-                <p>Select a session to inspect its evaluation.</p>
+                <p>Showing {visible.length} of {selected.length}. Statistics and exports include all selected sessions.</p>
+              </div>
+              <div className="score-report-filters">
+                <label>Integrity review
+                  <select value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
+                    <option value="">All attempts</option><option value="pending">Pending review</option>
+                    <option value="phone">Possible phone</option><option value="escalated">Escalated</option>
+                  </select>
+                </label>
               </div>
             </div>
             {selected.length ? (
@@ -616,7 +627,8 @@ export function Evaluate({
                     </tr>
                   </thead>
                   <tbody>
-                    {selected.map((r) => (
+                    {!visible.length && <tr><td colSpan={5}>No attempts match this review filter.</td></tr>}
+                    {visible.map((r) => (
                       <tr key={r.id}>
                         <td>
                           <button

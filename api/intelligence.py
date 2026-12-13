@@ -1,3 +1,5 @@
+import atexit
+import time
 import difflib
 import json
 import logging
@@ -7,7 +9,7 @@ import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Timer
 
 import httpx
 from openai_harmony import (
@@ -193,7 +195,16 @@ class AIError(Exception):
         self.status = status
         self.headers = headers
 
+_groq_retry_at = 0.0
+
+
 def groq_json(messages, key, maximum):
+    global _groq_retry_at
+    shared = bool(key and key == os.getenv("GROQ_API_KEY"))
+    remaining = _groq_retry_at - time.monotonic()
+    if shared and remaining > 0:
+        raise AIError("AI capacity is temporarily full. Your draft is saved. Retry shortly.", 429,
+                      {"Retry-After": str(int(remaining) + 1)})
     if not key:
         raise AIError("Set a Groq API key in Provider settings to use live AI.")
     try:
@@ -205,6 +216,8 @@ def groq_json(messages, key, maximum):
         if response.status_code == 429:
             delay = response.headers.get("Retry-After", "")
             headers = {"Retry-After": delay} if re.fullmatch(r"[0-9]{1,7}", delay) else None
+            if shared:
+                _groq_retry_at = max(_groq_retry_at, time.monotonic() + (int(delay) if headers else 3))
             raise AIError("Groq rate limit reached. Wait a moment before sending another request.", 429, headers)
         if response.status_code in (401, 403):
             raise AIError("Groq rejected the API key or model access. Check Provider settings.")
@@ -236,29 +249,51 @@ def generate(messages, key, maximum):
     return str(reply["message"])[:5000], str(reply.get("code") or "")[:16000], receipt
 
 _laya_slot = BoundedSemaphore(1)
+_laya_process = None
+
+
+def _stop_laya():
+    global _laya_process
+    process, _laya_process = _laya_process, None
+    if process is not None:
+        process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+
+
+atexit.register(_stop_laya)
 
 
 def laya_predict(state, questions, *, wait=2, timeout=55):
+    # Keep weights warm, with just one in-flight request per line-oriented child.
+    # Never reuse a pipe after a timeout, failed write or invalid reply.
+    global _laya_process
     if not _laya_slot.acquire(timeout=wait):
         raise TimeoutError("The local grader is busy.")
-    worker_env = {
-        name: os.environ[name]
-        for name in ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "XDG_CACHE_HOME",
-                     "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "LAYA_MODEL")
-        if name in os.environ
-    }
-    worker_env["OMP_NUM_THREADS"] = "1"
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "api.laya_worker"],
-            input=json.dumps([state, questions]),
-            env=worker_env,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=timeout,
-        )
-        return json.loads(result.stdout)
+        if _laya_process is None or _laya_process.poll() is not None:
+            _stop_laya()
+            env = {name: os.environ[name] for name in (
+                "PATH", "HOME", "SYSTEMROOT", "TMPDIR", "XDG_CACHE_HOME",
+                "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "LAYA_MODEL") if name in os.environ}
+            _laya_process = subprocess.Popen(
+                [sys.executable, "-m", "api.laya_worker"], env={**env, "OMP_NUM_THREADS": "1"},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        child = _laya_process
+        watchdog = Timer(timeout, child.kill)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            child.stdin.write(json.dumps([state, questions]) + "\n")
+            child.stdin.flush()
+            return json.loads(child.stdout.readline())
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+    except Exception:
+        _stop_laya()
+        raise
     finally:
         _laya_slot.release()
 

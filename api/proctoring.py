@@ -38,7 +38,7 @@ LABELS = {
 }
 WINDOW_EXITS = {"tab_hidden", "window_left"}
 PAUSE = WINDOW_EXITS | {"camera_lost", "extra_display", "monitor_lost"}
-COUNTED = WINDOW_EXITS | {"text_insert", "camera_lost"}
+COUNTED = WINDOW_EXITS | {"text_insert"}
 
 
 class BrowserCheck(BaseModel):

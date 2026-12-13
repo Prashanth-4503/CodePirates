@@ -30,6 +30,9 @@ services:
       PROOFLOOP_PROXY_TOKEN: ${PROOFLOOP_PROXY_TOKEN:?Set a shared proxy token}
       PROOFLOOP_APP_ORIGIN: ${PROOFLOOP_APP_ORIGIN:?Set the public site origin}
       PROOFLOOP_OPERATOR_ACCOUNT_ID: ${PROOFLOOP_OPERATOR_ACCOUNT_ID:-}
+      PROOFLOOP_ASSESSMENT_WORKER: ${PROOFLOOP_ASSESSMENT_WORKER:-1}
+      PROOFLOOP_GRADERS: ${PROOFLOOP_GRADERS:-4}
+      PROOFLOOP_CASE_SLOTS: ${PROOFLOOP_CASE_SLOTS:-3}
       PROOFLOOP_INITIAL_ADMIN_INVITATION: ${PROOFLOOP_INITIAL_ADMIN_INVITATION:-}
       PROOFLOOP_EMAIL_TIMEZONE: ${PROOFLOOP_EMAIL_TIMEZONE:-Asia/Kolkata}
       PROOFLOOP_CRON_SECRET: ${PROOFLOOP_CRON_SECRET:-}
@@ -52,3 +55,29 @@ services:
       timeout: 6s
       start_period: 30s
       retries: 5
+
+  grader:
+    profiles: ["grading"]
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "api.assessment_worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 120s
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set the PostgreSQL connection URL}
+      PROOFLOOP_GRADERS: ${PROOFLOOP_GRADERS:-4}
+      PROOFLOOP_CASE_SLOTS: ${PROOFLOOP_CASE_SLOTS:-3}
+      JUDGE0_URL: ${JUDGE0_URL:?Set the URL of a separate isolated Judge0 service}
+      JUDGE0_TOKEN: ${JUDGE0_TOKEN:-}
+      JUDGE0_PY_ID: ${JUDGE0_PY_ID:-71}
+      JUDGE0_JS_ID: ${JUDGE0_JS_ID:-63}
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_FROM: ${BREVO_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      RESEND_FROM: ${RESEND_FROM:-}
+      RESEND_TEST_RECIPIENT: ${RESEND_TEST_RECIPIENT:-}

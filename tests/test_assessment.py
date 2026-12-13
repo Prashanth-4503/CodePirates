@@ -121,12 +121,15 @@ class AssessmentTests(unittest.TestCase):
         _, path, headers, browser = self.proctored_attempt()
         started = self.client.post(path + "/proctor/ready", headers=headers, json=browser).json()
         auth = {**headers, "X-ProofLoop-Proctor": started["pass"]}
-        signals = ("typing_burst", "window_left", "camera_lost", "window_left", "text_insert", "camera_lost")
-        for count, kind in enumerate(signals):
+        signals = ("typing_burst", "camera_lost", "window_left", "window_left", "text_insert", "text_insert", "text_insert")
+        now = time.time()
+        for index, kind in enumerate(signals):
+            count = max(0, index - 1)
             incident = {"id": str(uuid.uuid4()), "kind": kind}
             if kind == "typing_burst":
                 incident.update(characters=80, milliseconds=500)
-            result = self.client.post(path + "/proctor/incident", json=incident, headers=auth).json()["session"]
+            with patch("time.time", return_value=now + index * 6):
+                result = self.client.post(path + "/proctor/incident", json=incident, headers=auth).json()["session"]
             self.assertEqual(result["proctor"]["flags"], count)
             if result["proctor"]["state"] == "paused":
                 resume = self.client.post(path + "/proctor/ready", headers=headers, json=browser).json()
@@ -339,7 +342,7 @@ class AssessmentTests(unittest.TestCase):
             waiting = self.client.post(self.sid + "/submit", headers=self.headers, json=draft).json()
         self.assertTrue(waiting["busy"])
         self.assertEqual(waiting["code"], code)
-        self.assertEqual(waiting["submission"], {"id": draft["request_id"], "state": "working"})
+        self.assertEqual(waiting["submission"], {"id": draft["request_id"], "state": "working", "waiting": True})
 
         saved = store.get("sessions", key)
         saved["operation"].update(worker="former-worker", until=time.time() - 1, attempts=1)

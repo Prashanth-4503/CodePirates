@@ -10,7 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field, field_validator
 
-from . import notifications, staff
+from . import capacity, notifications, staff
 from .store import db, sql
 
 router = APIRouter(prefix="/v1")
@@ -36,9 +36,9 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def limit(request, label, maximum, seconds=300):
+def limit(request, label, maximum, seconds=300, *, subject=None):
     ip = request.headers.get("X-ProofLoop-Client") or (request.client.host if request.client else "unknown")
-    key = digest(f"{label}:{ip}")
+    key = digest(f"{label}:{ip}" if subject is None else f"identity:{label}:{subject}")
     now = int(time.time())
     with db() as connection:
         hits = connection.execute(sql("""
@@ -51,7 +51,7 @@ def limit(request, label, maximum, seconds=300):
         if secrets.randbelow(128) == 0:
             connection.execute(sql("DELETE FROM request_limits WHERE until <= ?"), (now,))
     if hits > maximum:
-        raise HTTPException(429, "Too many attempts. Try again in a few minutes.")
+        raise HTTPException(429, "Too many attempts. Try again in a few minutes.", headers={"Retry-After": str(seconds)})
 
 
 class Login(BaseModel):
@@ -209,8 +209,13 @@ def accept_staff_invitation(connection, user_id, email, signature):
 
 
 @router.post("/account/signup", status_code=201)
-def signup(payload: Signup, request: Request, response: Response):
-    limit(request, "signup", 8)
+async def signup(payload: Signup, request: Request, response: Response):
+    return await capacity.passwords.call(_signup, payload, request, response)
+
+
+def _signup(payload: Signup, request: Request, response: Response):
+    limit(request, "signup", 240)
+    limit(request, "signup", 8, subject=payload.email)
     password_hash = PASSWORDS.hash(payload.password)
     with db() as connection:
         user = create_account(connection, payload.email, payload.name,
@@ -220,8 +225,13 @@ def signup(payload: Signup, request: Request, response: Response):
 
 
 @router.post("/account/login")
-def login(payload: Login, request: Request, response: Response):
-    limit(request, "login", 20)
+async def login(payload: Login, request: Request, response: Response):
+    return await capacity.passwords.call(_login, payload, request, response)
+
+
+def _login(payload: Login, request: Request, response: Response):
+    limit(request, "login", 240)
+    limit(request, "login", 20, subject=payload.email)
     if retired_email(payload.email):
         raise HTTPException(401, "Email or password is incorrect.")
     with db() as connection:
@@ -249,7 +259,8 @@ def profile(request: Request):
 
 @router.post("/account/password/forgot", status_code=202)
 def forgot_password(payload: Invitation, request: Request):
-    limit(request, "forgot-password", 8)
+    limit(request, "forgot-password", 150)
+    limit(request, "forgot-password", 5, subject=payload.email)
     if notifications.mail_mode() == "disabled":
         raise HTTPException(503, "Password reset email is unavailable.")
     now = int(time.time())
@@ -269,8 +280,13 @@ def forgot_password(payload: Invitation, request: Request):
 
 
 @router.post("/account/password/reset")
-def reset_password(payload: PasswordReset, request: Request, response: Response):
-    limit(request, "reset-password", 12)
+async def reset_password(payload: PasswordReset, request: Request, response: Response):
+    return await capacity.passwords.call(_reset_password, payload, request, response)
+
+
+def _reset_password(payload, request, response):
+    limit(request, "reset-password", 150)
+    limit(request, "reset-password", 5, subject=payload.token)
     password_hash = PASSWORDS.hash(payload.password)
     with db() as connection:
         row = connection.execute(sql("""

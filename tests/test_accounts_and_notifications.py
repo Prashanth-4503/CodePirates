@@ -44,6 +44,20 @@ class IdentityAndMailTests(unittest.TestCase):
         self.addCleanup(env.stop)
         store.initialize()
 
+    def test_shared_network_and_individual_account_limits(self):
+        client = self.client()
+        path = "/v1/account/google/start"
+        for _ in range(100):
+            client.cookies.clear()
+            self.assertEqual(client.post(path, json={"mode": "sign-in"}).status_code, 200)
+        for _ in range(20):
+            response = client.post("/v1/account/login", json={"email": "missing@example.test", "password": "wrong"})
+            self.assertEqual(response.status_code, 401)
+        blocked = client.post("/v1/account/login", json={"email": "Missing@example.test", "password": "wrong"})
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("Retry-After", blocked.headers)
+        self.assertEqual(client.post("/v1/account/login", json={"email": "next@example.test", "password": "wrong"}).status_code, 401)
+
     def client(self):
         client = TestClient(app, base_url="https://proofloop.example")
         self.addCleanup(client.close)

@@ -117,6 +117,7 @@ export function useAssessmentProctor({
   onSession: (session: Session) => void;
 }) {
   const [consent, setConsent] = useState(status?.state !== "setup");
+  const [micLevel, setMicLevel] = useState(0);
   const [mic, setMic] = useState(false);
   const [confirmed, confirm] = useState(false);
   const [extended, setExtended] = useState<boolean>();
@@ -200,7 +201,8 @@ export function useAssessmentProctor({
       stream.current = camera;
       if (video.current) video.current.srcObject = camera;
       setPending("Say a few words to check your microphone…");
-      const heard = await microphoneTest(camera, audio);
+      setMicLevel(0);
+      const heard = await microphoneTest(camera, audio, setMicLevel);
       setMic(heard);
       if (!heard) setError("No microphone signal. Check mute, reconnect and speak during the test.");
     } catch {
@@ -223,11 +225,14 @@ export function useAssessmentProctor({
   }), []);
 
   const send = useCallback(async (item: Pending, keepalive = false) => {
-    const result = await request<{ session: Session }>(sid + "/proctor/incident", {
+    const result = await request<{ session: Session; receipt?: string }>(sid + "/proctor/incident", {
       method: "POST", access, data: item.incident, proctor: item.pass, keepalive,
       signal: AbortSignal.timeout(12_000),
     });
     receive.current(result.session);
+    if (result.receipt === "stale") {
+      setError("The monitoring session changed before this signal could be saved. Tell your organizer.");
+    }
   }, [access, sid]);
 
   const readPending = useCallback(() => {
@@ -319,8 +324,18 @@ export function useAssessmentProctor({
 
   const scanReady = Boolean(checks.camera && scene.scan.current && !scene.unavailable && !scene.loading && face);
   const setup = status?.state === "setup";
-  const ready = Boolean(consent && confirmed && mic && !extended && scanReady && checks.bright && checks.steady &&
-    face === "positioned" && !scene.phone && !scene.material && (!setup || (photos.room && photos.desk)));
+  const nextStep = !consent ? "Read and accept the camera notice below." :
+    !checks.camera || !mic ? "Check your camera and microphone. Speak when prompted." :
+    extended ? "Disconnect extra displays." :
+    !scanReady ? "Wait for the camera checks to finish loading." :
+    setup && !photos.room ? "Capture or upload your room photo." :
+    setup && !photos.desk ? "Capture or upload your desk photo." :
+    !checks.bright ? "Improve the lighting in front of you." :
+    !checks.steady ? "Hold the camera steady." :
+    face !== "positioned" ? "Center your face inside the guide." :
+    scene.phone || scene.material ? "Clear any phones and reference material from view." :
+    !confirmed ? "Confirm your display and extension settings below." : "";
+  const ready = !nextStep;
 
   useEffect(() => {
     if (scene.unavailable && !guarded) flag("monitor_lost");
@@ -507,7 +522,7 @@ export function useAssessmentProctor({
     if (total >= 70 && elapsed >= 150) flag("typing_burst", { characters: total, milliseconds: elapsed });
   };
 
-  return { ready, scanReady, confirmed, confirm, mic, extended, photos, inspect, unsaved, guarded, pass, checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping };
+  return { ready, nextStep, scanReady, confirmed, confirm, micLevel, mic, extended, photos, inspect, unsaved, guarded, pass, checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping };
 }
 
 export function AssessmentProctor({
@@ -554,7 +569,7 @@ export function AssessmentProctor({
             <span className="proctor-eyebrow"><ShieldCheck size={17} /> {setup ? "System check" : "Assessment paused"}</span>
             <h1>{setup ? "Get your setup ready" : "Return to the assessment"}</h1>
             <p>{setup
-              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. The timer starts in full screen."
+              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. Your timer starts in full screen. The event closing time still applies."
               : proctor.notice || status.reason || "The timer continues. Confirm your camera and full-screen setup to resume."}</p>
             {!setup && <p role="timer" aria-label="Time remaining">{remaining} remaining</p>}
           </>
@@ -600,7 +615,7 @@ export function AssessmentProctor({
         )}
         {checking && (
           <>
-            {setup && <p className="check-policy">Leaving the window pauses work while the timer runs. A third exit or fifth counted flag ends the attempt. Contact the organizer if you need an alternative.</p>}
+            {setup && <p className="check-policy">Camera loss pauses work for review without a flag. Leaving the window pauses work while the timer runs. A third exit or fifth counted flag ends the attempt. Contact the organizer if you need an alternative.</p>}
             {setup && (
               <label className="proctor-consent">
                 <input type="checkbox" checked={proctor.consent} onChange={(event) => proctor.setConsent(event.target.checked)} />
@@ -611,6 +626,9 @@ export function AssessmentProctor({
               <input type="checkbox" checked={proctor.confirmed} onChange={e => proctor.confirm(e.target.checked)} />
               <span>I’m using one display. I closed other apps and disabled unapproved extensions, including writing assistants. Websites can’t verify every extension.</span>
             </label>
+            {proctor.pending?.startsWith("Say") && <meter aria-label="Microphone level" value={proctor.micLevel} min={0} max={1} />}
+            {proctor.nextStep && !proctor.pending && !proctor.error &&
+              <p role="status"><strong>Next step</strong> · {proctor.nextStep}</p>}
             <ErrorBox error={proctor.error} />
             <div className="proctor-actions">
               <button className="studio-btn quiet" type="button" disabled={!proctor.consent || !!proctor.pending} onClick={proctor.enableCamera}>
