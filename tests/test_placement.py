@@ -103,6 +103,7 @@ class PlacementTests(unittest.TestCase):
         records = [item.json() for item in responses]
         self.assertEqual(len({item["session"]["id"] for item in records}), 1)
         self.assertEqual(len({item["access"] for item in records}), 1)
+        self.assertEqual(self.client().post("/v1/check-in/begin", json=invite).status_code, 403)
         session = records[0]["session"]
         self.assertEqual(session["deadline"], now + 300)
         self.assertEqual(session["challenge"]["id"], roster[0]["challenge_id"])
@@ -217,34 +218,14 @@ class PlacementTests(unittest.TestCase):
             connection.execute(store.sql("DELETE FROM staff_grants WHERE user_id = ?"), (owner_id,))
         self.assertEqual(self.signup(self.client(), "review@example.test", invitation=invite).status_code, 400)
 
-    def test_demo_role_switch_shares_only_the_same_browser_workspace(self):
-        fixture = initial(TEMPLATES[0], "Sample review", synthetic=True)
-        fixture.update(id="synthetic-demo-test", stage="complete")
-        store.create_session(fixture)
+    def test_retired_roles_denied_and_candidate_sessions_isolated(self):
         browser = self.client()
         another_browser = self.client()
-        sign_in = lambda client, role, password=accounts.DEMO["password"]: client.post(
-            "/v1/account/login", json={"email": accounts.DEMO_BY_ROLE[role]["email"], "password": password})
-        self.assertEqual(sign_in(browser, "admin", "wrong").status_code, 401)
-        admin = sign_in(browser, "admin")
-        self.assertEqual(admin.status_code, 200, admin.text)
-        workspace = admin.json()["workspace_id"]
-        self.assertTrue(admin.json()["demo"])
-        self.assertEqual(browser.get("/v1/admin/challenges").status_code, 200)
-        self.assertEqual(browser.get("/v1/candidate").status_code, 403)
-        samples = browser.get("/v1/evaluation").json()
-        self.assertEqual(len(samples), 1)
-        self.assertTrue(samples[0]["synthetic"])
-        self.assertNotEqual(samples[0]["id"], fixture["id"])
-        other = sign_in(another_browser, "admin")
-        self.assertNotEqual(other.json()["workspace_id"], workspace)
-        self.assertEqual(another_browser.get("/v1/evaluation/"+samples[0]["id"]).status_code, 404)
-        self.assertEqual(another_browser.post("/v1/account/login", json={
-            "email": accounts.demo_email(workspace, "admin"), "password": accounts.DEMO["password"],
-        }).status_code, 401)
-
-        candidate = sign_in(browser, "candidate").json()
-        self.assertEqual(candidate["workspace_id"], workspace)
+        for role in ("candidate", "admin", "evaluator"):
+            email = role + "@demo.proofloop.test"
+            self.assertEqual(browser.post("/v1/account/login", json={"email": email, "password": self.password}).status_code, 401)
+            self.assertEqual(self.signup(browser, email).status_code, 409)
+        candidate = self.signup(browser, "practice@example.test").json()
         self.assertEqual(candidate["role"], "candidate")
         self.assertEqual(browser.get("/v1/evaluation").status_code, 403)
         self.assertEqual(browser.get("/v1/admin/challenges").status_code, 403)
@@ -259,17 +240,25 @@ class PlacementTests(unittest.TestCase):
         attempt_link = "/v1/candidate/attempts/" + sid
         self.assertEqual(browser.get(attempt_link).json()["session"]["id"], sid)
         self.assertEqual(self.client().get(attempt_link).status_code, 401)
-        sign_in(another_browser, "candidate")
+        self.signup(another_browser, "other@example.test")
         self.assertEqual(another_browser.get(attempt_link).status_code, 404)
         self.assertEqual(browser.get("/v1/sessions/"+sid, headers=headers).status_code, 200)
         self.assertEqual(self.client().get("/v1/sessions/"+sid, headers=headers).status_code, 404)
 
-        evaluator = sign_in(browser, "evaluator").json()
-        self.assertEqual(evaluator["workspace_id"], workspace)
-        self.assertEqual(evaluator["role"], "evaluator")
-        self.assertEqual(browser.get("/v1/admin/challenges").status_code, 403)
-        self.assertEqual(browser.get("/v1/evaluation/"+sid).status_code, 200)
-        self.assertEqual(browser.get("/v1/sessions/"+sid, headers=headers).status_code, 404)
+        self.assertEqual(self.owner.get("/v1/evaluation/"+sid).status_code, 404)
         self.assertEqual(browser.post("/v1/account/logout").status_code, 204)
-        self.assertEqual(sign_in(browser, "candidate").json()["id"], candidate["id"])
-        self.assertEqual(browser.get("/v1/candidate/attempts/"+sid).json()["session"]["id"], sid)
+        self.assertEqual(browser.get(attempt_link).status_code, 401)
+        self.assertEqual(browser.post("/v1/account/login", json={"email": candidate["email"], "password": self.password}).json()["id"], candidate["id"])
+        self.assertEqual(browser.get(attempt_link).json()["session"]["id"], sid)
+
+    def test_retired_workspace_sessions_and_passwords(self):
+        browser = self.client()
+        user = self.signup(browser, "retired@example.test").json()
+        with store.db() as db:
+            db.execute("INSERT INTO demo_workspaces (id, token) VALUES (?, ?)", (user["workspace_id"], "test-workspace"))
+        self.assertEqual(browser.get("/v1/account").status_code, 401)
+        store.initialize()
+        with store.db() as db:
+            self.assertEqual(db.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()[0], "")
+            self.assertFalse(db.execute("SELECT 1 FROM account_sessions WHERE user_id = ?", (user["id"],)).fetchone())
+        self.assertEqual(browser.post("/v1/account/login", json={"email": user["email"], "password": self.password}).status_code, 401)

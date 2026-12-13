@@ -6,19 +6,25 @@ import { request, RequestError, type ProctorStatus, type Session } from "./types
 import { ErrorBox } from "./ui";
 import { isDeveloperToolsShortcut, type SceneSignal } from "../lib/proctor-signals";
 import { useProctorVision } from "./assessment-proctor-vision";
+import { microphoneTest, photoCanvas } from "../lib/room-check";
+import { DoodleLoading, CheckBuddy } from "./doodle-loading";
 import "./assessment-proctor.css";
 
-type Signal = SceneSignal | "tab_hidden" | "window_left" | "camera_lost" | "text_insert" | "clipboard" | "typing_burst" | "lighting" | "background" | "devtools_shortcut";
-type Incident = { id: string; kind: Signal; image?: string; characters?: number; milliseconds?: number };
+type Signal = "extra_display" | "monitor_lost" | SceneSignal | "tab_hidden" | "window_left" | "camera_lost" | "text_insert" | "clipboard" | "typing_burst" | "lighting" | "background" | "devtools_shortcut";
+type Incident = { id: string; kind: Signal; frames?: string[]; image?: string; characters?: number; milliseconds?: number };
 type Pending = { incident: Incident; pass: string };
 type Checks = { camera: boolean; bright: boolean; steady: boolean };
 
 const pauseNotices: Partial<Record<Signal, string>> = {
+  extra_display: "Disconnect the additional display before returning.",
+  monitor_lost: "Reconnect your camera to restore the local checks.",
   tab_hidden: "The assessment tab was hidden. Keep it visible and re-enter full screen to continue.",
   window_left: "The assessment window was left. Re-enter full screen to continue.",
   camera_lost: "Your camera video stopped. Reconnect your camera to continue.",
 };
 const incidentGuidance: Record<string, string> = {
+  extra_display: "Use a single display.",
+  monitor_lost: "Restart the camera checks.",
   tab_hidden: "Keep this tab visible until you finish.",
   window_left: "Keep this window focused and in full screen.",
   camera_lost: "Keep your camera connected and turned on.",
@@ -74,15 +80,15 @@ function cameraChecks(video: HTMLVideoElement, canvas: HTMLCanvasElement, previo
   };
 }
 
-function snapshot(video: HTMLVideoElement | null) {
+function snapshot(video: HTMLVideoElement | null, width = 360) {
   if (!video || video.readyState < 2 || !video.videoWidth) return;
   const canvas = document.createElement("canvas");
-  canvas.width = Math.min(video.videoWidth, 360);
+  canvas.width = Math.min(video.videoWidth, width);
   canvas.height = Math.round(canvas.width * video.videoHeight / video.videoWidth);
   const context = canvas.getContext("2d");
   if (!context) return;
   context.drawImage(video, 0, 0, canvas.width, canvas.height);
-  const jpeg = canvas.toDataURL("image/jpeg", 0.63).split(",")[1];
+  const jpeg = canvas.toDataURL("image/jpeg", width === 360 ? 0.63 : 0.5).split(",")[1];
   return jpeg?.length <= 58_000 ? jpeg : undefined;
 }
 
@@ -111,6 +117,13 @@ export function useAssessmentProctor({
   onSession: (session: Session) => void;
 }) {
   const [consent, setConsent] = useState(status?.state !== "setup");
+  const [mic, setMic] = useState(false);
+  const [confirmed, confirm] = useState(false);
+  const [extended, setExtended] = useState<boolean>();
+  const [photos, setPhotos] = useState({room: "", desk: ""});
+  const [unsaved, setUnsaved] = useState(0);
+  const frames = useRef<string[]>([]);
+  const retries = useRef(new Map<string, Pending>());
   const [checks, setChecks] = useState<Checks>(emptyChecks);
   const [pass, setPass] = useState("");
   const [error, setError] = useState("");
@@ -143,6 +156,7 @@ export function useAssessmentProctor({
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
+    frames.current = [];
     cachedFrame.current = undefined;
   }, []);
 
@@ -150,6 +164,7 @@ export function useAssessmentProctor({
     mounted.current = monitoredAttempt;
     if (monitoredAttempt) return () => { mounted.current = false; stopCamera(); };
     stopCamera();
+    retries.current.clear();
     lastPass.current = "";
     pendingImage.current = null;
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -158,17 +173,24 @@ export function useAssessmentProctor({
   const enableCamera = useCallback(async () => {
     if (transitioning.current) return;
     setError("");
+    if (!document.createElement("canvas").getContext("webgl2")) {
+      setError("Camera checks require WebGL 2. Enable graphics acceleration or try another browser.");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || !document.fullscreenEnabled) {
       setError("Open this assessment in a desktop browser with camera and full-screen support.");
       return;
     }
     transitioning.current = true;
-    setPending("Waiting for camera permission…");
+    setMic(false);
+    setPending("Allow camera and microphone access…");
     stopCamera();
     setChecks(emptyChecks);
+    let audio: AudioContext | undefined;
     try {
+      audio = new AudioContext();
       const camera = await navigator.mediaDevices.getUserMedia({
-        audio: false,
+        audio: true,
         video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
       });
       if (!mounted.current) {
@@ -177,9 +199,15 @@ export function useAssessmentProctor({
       }
       stream.current = camera;
       if (video.current) video.current.srcObject = camera;
+      setPending("Say a few words to check your microphone…");
+      const heard = await microphoneTest(camera, audio);
+      setMic(heard);
+      if (!heard) setError("No microphone signal. Check mute, reconnect and speak during the test.");
     } catch {
-      setError("Camera access is unavailable. Check this site's permissions and close other apps using the camera.");
+      stopCamera();
+      setError("Check camera and microphone permissions, then close other apps using them.");
     } finally {
+      if (audio && audio.state !== "closed") void audio.close();
       transitioning.current = false;
       setPending("");
     }
@@ -227,6 +255,11 @@ export function useAssessmentProctor({
       kind, id: crypto.randomUUID(), ...details,
       image: details?.image || snapshot(video.current) || cachedFrame.current,
     };
+    const clip = [...frames.current];
+    if (keepalive) {
+      while (clip.length && JSON.stringify(incident).length + clip.join("").length > 62000) clip.shift();
+    }
+    if (clip.length >= 2) incident.frames = clip;
     const item = { incident, pass: lastPass.current };
     if (pauseNotice) {
       recheck.current = true;
@@ -235,26 +268,87 @@ export function useAssessmentProctor({
       setNotice(pauseNotice);
       try {
         // Keep the event reference for reconnect. Camera data always stays in memory until the upload.
-        sessionStorage.setItem(proofKey, JSON.stringify({ ...item, incident: { ...incident, image: undefined } }));
+        sessionStorage.setItem(proofKey, JSON.stringify({ ...item, incident: { ...incident, image: undefined, frames: undefined } }));
       } catch { /* The server also detects a new window on resume. */ }
     }
     const delivery = send(item, keepalive).then(() => clearPending(incident.id)).catch(() => {
+      if (!pauseNotice && mounted.current && retries.current.size < 12) {
+        retries.current.set(incident.id, item);
+        setUnsaved(retries.current.size);
+      }
       if (pauseNotice) setNotice("The assessment is paused. Reconnect to save the incident and recheck your camera.");
     });
     if (pauseNotice) inFlight.current = delivery;
   }, [clearPending, monitoredAttempt, proofKey, send]);
 
+  useEffect(() => {
+    if (!monitoredAttempt || !unsaved) return;
+    let busy = false;
+    const retry = async () => {
+      if (busy || !navigator.onLine) return;
+      busy = true;
+      for (const [id, item] of retries.current) {
+        try { await send(item); retries.current.delete(id); } catch { break; }
+      }
+      setUnsaved(retries.current.size);
+      busy = false;
+    };
+    const timer = window.setInterval(retry, 5000);
+    window.addEventListener("online", retry);
+    return () => { window.clearInterval(timer); window.removeEventListener("online", retry); };
+  }, [monitoredAttempt, send, unsaved]);
+
+  useEffect(() => {
+    if (!monitoredAttempt || guarded) return;
+    const tick = window.setInterval(() => {
+      if (document.hidden || recheck.current) return;
+      const jpeg = snapshot(video.current, 240);
+      if (jpeg && jpeg.length <= 32000) frames.current = [...frames.current.slice(-11), jpeg];
+    }, 250);
+    return () => { window.clearInterval(tick); frames.current = []; };
+  }, [guarded, monitoredAttempt]);
+
   const scene = useProctorVision({
     video,
     running: monitoredAttempt && checks.camera,
-    useSignals: !guarded && checks.bright,
+    useSignals: !guarded,
     capture: snapshot,
     report: flag,
   });
   const { face } = scene;
 
+  const scanReady = Boolean(checks.camera && scene.scan.current && !scene.unavailable && !scene.loading && face);
+  const setup = status?.state === "setup";
+  const ready = Boolean(consent && confirmed && mic && !extended && scanReady && checks.bright && checks.steady &&
+    face === "positioned" && !scene.phone && !scene.material && (!setup || (photos.room && photos.desk)));
+
+  useEffect(() => {
+    if (scene.unavailable && !guarded) flag("monitor_lost");
+  }, [scene.unavailable, guarded, flag]);
+
+  async function inspect(part: "room" | "desk", file?: File) {
+    if (transitioning.current || !video.current || !scene.scan.current || !consent) return;
+    transitioning.current = true;
+    setPhotos(last => ({ ...last, [part]: "" }));
+    setError("");
+    setPending("Checking your " + part + " photo locally…");
+    try {
+      const canvas = await photoCanvas(file ?? video.current);
+      const issues = await scene.scan.current(canvas, part === "desk");
+      if (issues.length) throw new Error(issues.join(" "));
+      const jpeg = canvas.toDataURL("image/jpeg", .76).split(",")[1];
+      if (jpeg.length > 320000) throw new Error("Use a smaller image or retake in better light.");
+      setPhotos(last => ({ ...last, [part]: jpeg }));
+    } catch (e) {
+      setError((e as Error).message || "Could not read this photo. Try again.");
+    } finally {
+      transitioning.current = false;
+      setPending("");
+    }
+  }
+
   const enter = useCallback(async () => {
-    if (transitioning.current || !consent || !checks.camera || !checks.bright || face === "multiple") return;
+    if (transitioning.current || !ready) return;
     transitioning.current = true;
     setError("");
     setPending("Checking your setup…");
@@ -274,9 +368,11 @@ export function useAssessmentProctor({
       client.current ||= crypto.randomUUID();
       const result = await request<{ session: Session; pass?: string }>(sid + "/proctor/ready", {
         method: "POST", access,
-        data: { ...browserCheck(), consent, lighting_ok: checks.bright },
+        data: { ...browserCheck(), consent, lighting_ok: checks.bright, mic_ok: mic, vision_ok: scanReady,
+          single_display: !extended, extensions_checked: confirmed, ...(setup ? { ...photos, room_checked: true } : {}) },
         signal: AbortSignal.timeout(15_000),
       });
+      if (result.pass) setPhotos({room:"", desk:""});
       lastPass.current = result.pass || "";
       recheck.current = !result.pass;
       setPass(result.pass || "");
@@ -289,7 +385,7 @@ export function useAssessmentProctor({
       transitioning.current = false;
       setPending("");
     }
-  }, [access, browserCheck, checks, clearPending, consent, face, flag, readPending, send, sid]);
+  }, [access, browserCheck, checks, clearPending, consent, confirmed, extended, flag, mic, photos, ready, readPending, scanReady, send, setup, sid]);
 
   useEffect(() => {
     if (!monitoredAttempt) return;
@@ -344,6 +440,9 @@ export function useAssessmentProctor({
     let movement = 0;
     let ticks = 0;
     const check = () => {
+      const extra = (window.screen as Screen & {isExtended?: boolean}).isExtended;
+      setExtended(extra);
+      if (extra) flag("extra_display");
       const source = video.current;
       const camera = browserCheck().camera;
       if (!camera || !source) {
@@ -408,7 +507,7 @@ export function useAssessmentProctor({
     if (total >= 70 && elapsed >= 150) flag("typing_burst", { characters: total, milliseconds: elapsed });
   };
 
-  return { guarded, pass, checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping };
+  return { ready, scanReady, confirmed, confirm, mic, extended, photos, inspect, unsaved, guarded, pass, checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping };
 }
 
 export function AssessmentProctor({
@@ -433,9 +532,21 @@ export function AssessmentProctor({
     : proctor.face === "positioned" ? "Face centered" : "Center your face in the guide";
   return (
     <section className={checking ? "proctor-check" : "proctor-strip"} aria-label="Assessment integrity">
+      <div className="proctor-preview">
       <div className="proctor-camera">
         <video ref={proctor.setVideo} autoPlay playsInline muted aria-label="Your live camera preview" />
-        {proctor.checks.camera ? <span className="proctor-frame" aria-hidden="true" /> : <Camera size={28} aria-hidden="true" />}
+        {proctor.checks.camera ? <span className="proctor-frame" aria-hidden="true" /> : <CheckBuddy />}
+      </div>
+            {setup && proctor.checks.camera && proctor.consent && <div className="room-photos">
+              <p>Take or upload two current photos without people. Clear phones, notes, calendars and loose items.</p>
+              {(["room","desk"] as const).map(part => <div key={part}>
+                {proctor.photos[part] && <img alt={part + " preview"} src={"data:image/jpeg;base64," + proctor.photos[part]} />}
+                <strong>{part === "room" ? "Room" : "Desk"} {proctor.photos[part] && "✓"}</strong>
+                <button type="button" disabled={!proctor.scanReady || !!proctor.pending} onClick={() => proctor.inspect(part)}>{proctor.photos[part] ? "Retake" : "Capture"}</button>
+                <label>Upload<input type="file" aria-label={"Upload " + part} accept="image/jpeg,image/png,image/webp" disabled={!proctor.scanReady || !!proctor.pending}
+                  onChange={e => { const file = e.target.files?.[0]; if (file) void proctor.inspect(part, file); e.target.value = ""; }} /></label>
+              </div>)}
+            </div>}
       </div>
       <div className="proctor-detail">
         {checking ? (
@@ -443,13 +554,18 @@ export function AssessmentProctor({
             <span className="proctor-eyebrow"><ShieldCheck size={17} /> {setup ? "System check" : "Assessment paused"}</span>
             <h1>{setup ? "Get your setup ready" : "Return to the assessment"}</h1>
             <p>{setup
-              ? "Use a desktop browser. Turn on your camera, sit facing a light, and enter full screen. The timer starts after these checks."
+              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. The timer starts in full screen."
               : proctor.notice || status.reason || "The timer continues. Confirm your camera and full-screen setup to resume."}</p>
             {!setup && <p role="timer" aria-label="Time remaining">{remaining} remaining</p>}
           </>
-        ) : <strong><ShieldCheck size={16} /> Proctored assessment</strong>}
+        ) : <strong><ShieldCheck size={16} /> Proctored · Silent incident recording on</strong>}
+        {!!proctor.unsaved && <p role="alert">Integrity notice pending. Reconnect and keep this tab open while we retry.</p>}
         <ul className="proctor-checks" aria-label="Live camera checks">
           <li data-ok={proctor.checks.camera}><Camera size={15} /> {proctor.checks.camera ? "Camera live" : "Camera off"}</li>
+          {checking && <>
+            <li data-ok={proctor.mic}>{proctor.mic ? "Mic checked · off" : "Mic check required"}</li>
+            <li data-ok={proctor.extended === false || (!proctor.extended && proctor.confirmed)}>{proctor.extended ? "Disconnect extra display" : proctor.extended === false ? "Single display" : "Single display · self-check"}</li>
+          </>}
           {proctor.checks.camera && (
             <>
               <li data-ok={proctor.checks.bright}>{proctor.checks.bright ? "Lighting looks good" : "Face a light and avoid a bright window behind you"}</li>
@@ -458,7 +574,7 @@ export function AssessmentProctor({
               {proctor.scene.phone && <li>Possible phone in view</li>}
               {proctor.scene.material && <li>Possible reading material in view</li>}
               {proctor.scene.loading && <li>Preparing local camera checks…</li>}
-              {proctor.scene.unavailable && <li>Some camera checks unavailable</li>}
+              {proctor.scene.unavailable && <li>Checks unavailable · enable graphics acceleration, reconnect or try another browser</li>}
             </>
           )}
         </ul>
@@ -484,21 +600,26 @@ export function AssessmentProctor({
         )}
         {checking && (
           <>
+            {setup && <p className="check-policy">Leaving the window pauses work while the timer runs. A third exit or fifth counted flag ends the attempt. Contact the organizer if you need an alternative.</p>}
             {setup && (
               <label className="proctor-consent">
                 <input type="checkbox" checked={proctor.consent} onChange={(event) => proctor.setConsent(event.target.checked)} />
-                <span>I understand that switching tabs or leaving the assessment pauses my attempt. I can return {status.return_limit} times. Another exit or reaching {status.flag_limit} counted flags ends the attempt. This browser checks camera framing, visible phones, and reading material. ProofLoop may save still images when an incident occurs. Authorized reviewers can see them for {status.retention_days} days.</span>
+                <span>I agree to camera checks for people, phones and notes. The mic switches off after a local sound check. Reviewers can access my two setup photos, incident stills and up to 3 seconds of silent video per incident for {status.retention_days} days. I’ll remove private items before capture.</span>
               </label>
             )}
+            <label className="proctor-consent">
+              <input type="checkbox" checked={proctor.confirmed} onChange={e => proctor.confirm(e.target.checked)} />
+              <span>I’m using one display. I closed other apps and disabled unapproved extensions, including writing assistants. Websites can’t verify every extension.</span>
+            </label>
             <ErrorBox error={proctor.error} />
             <div className="proctor-actions">
               <button className="studio-btn quiet" type="button" disabled={!proctor.consent || !!proctor.pending} onClick={proctor.enableCamera}>
-                <Camera size={16} /> {proctor.checks.camera ? "Reconnect camera" : "Enable camera"}
+                <Camera size={16} /> {proctor.checks.camera ? "Reconnect devices" : "Check camera and mic"}
               </button>
-              <button className="studio-btn accent" type="button" disabled={!proctor.consent || !proctor.checks.camera || !proctor.checks.bright || proctor.face === "multiple" || timedOut || !!proctor.pending} onClick={proctor.enter}>
+              <button className="studio-btn accent" type="button" disabled={!proctor.ready || timedOut || !!proctor.pending} onClick={proctor.enter}>
                 {setup ? <Check size={16} /> : <Expand size={16} />} {setup ? "Enter full screen and start" : "Re-enter full screen"}
               </button>
-              {proctor.pending && <small role="status">{proctor.pending}</small>}
+              {proctor.pending && <DoodleLoading label={proctor.pending} />}
             </div>
           </>
         )}

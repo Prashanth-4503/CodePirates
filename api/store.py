@@ -141,6 +141,11 @@ def initialize():
         connection.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, role TEXT NOT NULL, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, password_hash TEXT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS account_profiles (user_id TEXT PRIMARY KEY REFERENCES users(id), avatar TEXT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS account_sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires BIGINT NOT NULL)")
+        # Retire only sandbox identities. Preserve referenced audit records.
+        connection.execute("""DELETE FROM account_sessions WHERE user_id IN
+            (SELECT id FROM users WHERE workspace_id IN (SELECT id FROM demo_workspaces))""")
+        connection.execute("""UPDATE users SET password_hash = '' WHERE password_hash <> ''
+            AND workspace_id IN (SELECT id FROM demo_workspaces)""")
         connection.execute("CREATE TABLE IF NOT EXISTS team_invitations (token TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, email TEXT NOT NULL, expires BIGINT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0)")
         connection.execute("""
             CREATE TABLE IF NOT EXISTS staff_grants (
@@ -429,7 +434,7 @@ def write_workspace_challenge(workspace_id, record):
         connection.execute(sql("INSERT INTO workspace_challenges (workspace_id, id, data) VALUES (?, ?, ?) ON CONFLICT (workspace_id, id) DO UPDATE SET data = excluded.data"),
                            (workspace_id, record["id"], json.dumps(record)))
 
-def save_session(record, notify_completion=False, incident_image=None, notify_phone_review=False):
+def save_session(record, notify_completion=False, media=(), notify_phone_review=False):
     revision = record["_revision"]
     payload = {key: value for key, value in record.items() if key != "_revision"}
     with db() as connection:
@@ -437,7 +442,7 @@ def save_session(record, notify_completion=False, incident_image=None, notify_ph
                                      (json.dumps(payload), record["id"], revision)).rowcount
         if changed:
             index_assessment_job(connection, record)
-            if incident_image:
+            for incident_image in media:
                 connection.execute(sql("""INSERT INTO assessment_incident_images
                     (session_id, id, jpeg, expires_at) VALUES (?, ?, ?, ?)"""), (record["id"], *incident_image))
             if notify_phone_review:

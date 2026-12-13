@@ -23,13 +23,4 @@ if [[ ! -f "$venv/proofloop-requirements" || "$(cat "$venv/proofloop-requirement
 fi
 export HF_HUB_OFFLINE=1
 
-if [[ ! -f "${SQLITE_PATH}.seeded" ]]; then
-  (
-    if "$venv/bin/python" -m api.seed; then
-      touch "${SQLITE_PATH}.seeded"
-    else
-      printf '%s\n' "Synthetic demo data could not be prepared." >&2
-    fi
-  ) &
-fi
 exec "$venv/bin/python" -m uvicorn api.main:app --host 0.0.0.0 --port 8765

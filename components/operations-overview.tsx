@@ -217,7 +217,7 @@ export function OperationsUsers({ dashboard }: { dashboard: Dashboard }) {
           );
         })}
       </dl>
-      <p className="ops-meta">Counts exclude demo accounts. Operator access is managed separately from workspace roles.</p>
+      <p className="ops-meta">Operator access is managed separately from workspace roles.</p>
     </section>
   );
 }

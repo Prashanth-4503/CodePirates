@@ -9,16 +9,16 @@ from fastapi import HTTPException
 
 from .store import sql
 
-ACCOUNT_ROLE = "CASE WHEN d.id IS NOT NULL THEN u.role ELSE COALESCE(g.role, 'candidate') END"
+ACCOUNT_ROLE = "COALESCE(g.role, 'candidate')"
 GRANT_JOIN = "LEFT JOIN staff_grants g ON g.user_id = u.id AND g.workspace_id = u.workspace_id"
 ACTIVE_ISSUER = """
-    (role = 'admin' OR EXISTS (
+    workspace_id NOT IN (SELECT id FROM demo_workspaces) AND (role = 'admin' OR EXISTS (
         SELECT 1
         FROM users u
         LEFT JOIN demo_workspaces d ON d.id = u.workspace_id
         LEFT JOIN staff_grants g ON g.user_id = u.id AND g.workspace_id = u.workspace_id
         WHERE u.id = staff_invitations.issuer_id AND u.workspace_id = staff_invitations.workspace_id
-          AND ((d.id IS NOT NULL AND u.role = 'admin') OR g.role = 'admin')
+          AND d.id IS NULL AND g.role = 'admin'
     ))
 """
 

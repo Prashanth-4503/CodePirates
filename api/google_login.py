@@ -87,7 +87,7 @@ def start(payload: StartGoogle, request: Request, response: Response):
 
 def take_flow(request, state):
     cookie = request.cookies.get(FLOW_COOKIE, "")
-    if len(state) != 43 or not hmac.compare_digest(state, cookie):
+    if len(state) != 43 or not state.isascii() or not cookie.isascii() or not hmac.compare_digest(state, cookie):
         return None
     with store.db() as connection:
         row = connection.execute(store.sql("""
@@ -154,6 +154,11 @@ def callback(request: Request, state: str = "", code: str = "", error: str = "")
     try:
         with store.db() as connection:
             linked = connection.execute(store.sql("SELECT user_id FROM google_identities WHERE subject = ?"), (subject,)).fetchone()
+            if accounts.retired_email(email) or (linked and not connection.execute(store.sql("""
+                SELECT 1 FROM users WHERE id = ? AND email = ?
+                AND workspace_id NOT IN (SELECT id FROM demo_workspaces)
+            """), (linked[0], email)).fetchone()):
+                return failure(request, flow, "unverified")
             if flow["mode"] == "operator":
                 response = redirect(request, "/operations")
                 if not linked or not operations.issue_session(connection, request, response, linked[0], email):

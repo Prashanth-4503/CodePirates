@@ -5,6 +5,8 @@ import type { FaceDetector, ObjectDetector } from "@mediapipe/tasks-vision";
 import type { Worker } from "tesseract.js";
 import { assessFaces, assessItems, hasReadablePrint, type FaceBox, type FacePosition, type SceneSignal } from "../lib/proctor-signals";
 
+import { roomWarnings } from "../lib/room-check";
+
 type Scene = {
   face?: FacePosition;
   phone: boolean;
@@ -25,6 +27,7 @@ export function useProctorVision({
   capture: (video: HTMLVideoElement) => string | undefined;
   report: (signal: SceneSignal, details?: { image?: string }) => void;
 }) {
+  const scan = useRef<((photo: HTMLCanvasElement, desk: boolean) => Promise<string[]>) | null>(null);
   const [scene, setScene] = useState<Scene>(empty);
   const useSignalsRef = useRef(useSignals);
   useSignalsRef.current = useSignals;
@@ -73,7 +76,7 @@ export function useProctorVision({
         if (!alive) { faceModel?.close(); return; }
         itemModel = await ObjectDetector.createFromOptions(wasm, {
           baseOptions: { modelAssetPath: modelRoot + "/models/items.tflite", delegate: "CPU" },
-          runningMode: "IMAGE", scoreThreshold: 0.62, categoryAllowlist: ["cell phone", "book"], maxResults: 4,
+          runningMode: "IMAGE", scoreThreshold: 0.62, maxResults: 24,
         }).catch(() => { failed = true; return undefined; });
         if (!alive) { itemModel?.close(); return; }
       } catch {
@@ -106,6 +109,13 @@ export function useProctorVision({
       }
     }
 
+    scan.current = async (photo, desk) => {
+      if (!itemModel || !ocr || !faceModel || failed) throw new Error("Reconnect your camera to restart local checks.");
+      const detections = itemModel.detect(photo).detections;
+      if (faceModel.detect(photo).detections.length) return ["Retake the photo without people in view."];
+      const { data } = await ocr.recognize(photo);
+      return roomWarnings(detections, data.text, data.confidence, desk);
+    };
     void openModels();
     void openReader();
     const sample = window.setInterval(() => {
@@ -141,7 +151,7 @@ export function useProctorVision({
         }
       }
 
-      if (itemModel && tick % 3 === 0) {
+      if (itemModel) {
         try {
           items = assessItems(itemModel.detect(frame).detections, frame.width, frame.height);
           phoneReadings = items.phone ? phoneReadings + 1 : 0;
@@ -160,7 +170,7 @@ export function useProctorVision({
       setScene((previous) => previous.face === face && previous.phone === phone &&
         previous.material === material && previous.loading === (waiting > 0) && previous.unavailable === failed
         ? previous : { face, phone, material, loading: waiting > 0, unavailable: failed });
-      if (!ocr || readPending || tick % 7 !== 0) return;
+      if (!useSignalsRef.current || !ocr || readPending || tick % 12 !== 0) return;
       readPending = true;
       readings.width = Math.min(640, input.videoWidth);
       readings.height = Math.round(input.videoHeight * readings.width / input.videoWidth);
@@ -186,9 +196,10 @@ export function useProctorVision({
           changed();
         }
       }).finally(() => { readPending = false; });
-    }, 1700);
+    }, 1050);
 
     return () => {
+      scan.current = null;
       alive = false;
       window.clearInterval(sample);
       faceModel?.close();
@@ -196,5 +207,5 @@ export function useProctorVision({
       if (ocr) void ocr.terminate();
     };
   }, [capture, report, running, video]);
-  return scene;
+  return { ...scene, scan };
 }

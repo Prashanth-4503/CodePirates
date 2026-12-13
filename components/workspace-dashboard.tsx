@@ -134,9 +134,7 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
           <div>
             <strong>{user.workspace}</strong>
             <small>
-              {user.demo
-                ? "Demo workspace"
-                : user.role === "candidate"
+              {user.role === "candidate"
                   ? "Candidate account"
                   : "Organization workspace"}
             </small>
@@ -167,16 +165,9 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
           )}
         </nav>
         <div className="dash-sidebar-footer">
-          {user.demo ? (
-            <Link href="/sign-in" className="demo-role-switch">
-              <CircleUserRound size={17} /> Switch demo role{" "}
-              <ArrowUpRight size={13} />
-            </Link>
-          ) : (
             <Link href="/assessments">
               <CodeXml size={17} /> Try an assessment <ArrowUpRight size={13} />
             </Link>
-          )}
           <div className="dash-identity">
             <AccountAvatar name={user.name} avatar={user.avatar} />
             <div>

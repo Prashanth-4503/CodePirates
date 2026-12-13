@@ -226,7 +226,7 @@ export default function AssessmentLibrary() {
                       Cancel
                     </button>
                   </div>
-                  <small>Your timer starts after the camera and full-screen check.</small>
+                  <small>Use a desktop with a camera and mic. Your timer starts after room, desk and full-screen checks.</small>
                   {startError && <p role="alert">{startError}</p>}
                 </form>
               )}

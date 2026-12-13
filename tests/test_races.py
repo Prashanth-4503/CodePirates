@@ -18,11 +18,18 @@ def questions_for(level):
 
 class RaceTests(unittest.TestCase):
     def login_as(self, client, role):
-        response = client.post("/v1/account/login", json={
-            "email": accounts.DEMO_BY_ROLE[role]["email"],
-            "password": accounts.DEMO["password"],
-        })
-        self.assertEqual(response.status_code, 200, response.text)
+        from api.provision_admin import issue_admin_invitation
+        def signup(name, token=""):
+            return client.post("/v1/account/signup", json={"name": "Test user", "email": name+"@example.test",
+                               "password": "race-test-password", "invitation": token})
+        if role == "admin":
+            token, _, _ = issue_admin_invitation("admin@example.test", workspace="Racers")
+        elif role == "evaluator":
+            token = client.post("/v1/team/invitations", json={"email": "evaluator@example.test"}).json()["token"]
+        else:
+            token = ""
+        response = signup(role, token)
+        self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["role"], role)
 
     def test_solo_questions_teach_three_distinct_skills(self):

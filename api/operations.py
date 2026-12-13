@@ -163,7 +163,7 @@ def create_client(payload: ClientSetup, request: Request):
 
 
 def check_recipient(connection, email):
-    if email in accounts.DEMO_BY_EMAIL or email.endswith("@accounts.proofloop.test"):
+    if accounts.retired_email(email):
         raise HTTPException(409, "Use the administrator’s own email address.")
     record = connection.execute(store.sql(f"""
         SELECT {staff.ACCOUNT_ROLE}, d.id FROM users u

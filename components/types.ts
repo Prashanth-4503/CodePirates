@@ -98,6 +98,9 @@ export type SessionEvent = {
   incident_id?: string;
   counted?: boolean;
   has_image?: boolean;
+  has_clip?: boolean;
+  setup_photo?: boolean;
+  reviews?: {decision: "cleared" | "escalated"; reason: string; name: string; at: number}[];
   characters?: number;
   milliseconds?: number;
 };
@@ -148,6 +151,8 @@ export type Summary = {
   completion_reason?: "time_limit" | "submitted" | "not_started" | "integrity_limit" | null;
   proctor?: ProctorStatus;
   phone_review?: boolean;
+  pending_reviews?: number;
+  escalations?: number;
   finalizing?: boolean;
   evaluation_error?: string | null;
   report?: {

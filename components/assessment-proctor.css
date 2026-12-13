@@ -184,3 +184,30 @@
     width: min(100%, 320px);
   }
 }
+.proctor-check .proctor-camera:has(.check-buddy) { background: #e6e2fc; }
+.check-buddy { width: 56%; }
+.proctor-check .proctor-detail { font-size: 14px; line-height: 1.45; min-width: 0; }
+.proctor-check .proctor-consent { font-size: 13px; }
+.room-photos { border: 1px solid #ded8f1; padding: 12px; border-radius: 12px; background: white; }
+.room-photos > div { display: flex; align-items: center; gap: 10px; min-height: 44px; border-top: 1px solid #eceaf6; }
+.room-photos img { width: 45px; height: 34px; object-fit: cover; border-radius: 5px; }
+.room-photos strong { margin-right: auto; }
+.room-photos button, .room-photos label {
+  position: relative; cursor: pointer; color: #403acb; font: inherit; font-weight: 600;
+  background: transparent; border: 0; padding: 7px 2px; overflow: hidden;
+}
+.room-photos input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.room-photos label:focus-within { outline: 2px solid #403acb; }
+.room-photos button:disabled, .room-photos label:has(:disabled) { opacity: .45; cursor: default; }
+@media (min-width: 760px) {
+  .proctor-check .proctor-camera { position: sticky; top: 24px; }
+}
+.proctor-consent input[type=checkbox] { flex: 0 0 17px; width: 17px; height: 17px; min-height: 17px; padding: 0; }
+.proctor-preview { min-width: 0; }
+.proctor-check .proctor-camera { position: relative; top: auto; }
+.proctor-preview .room-photos { margin-top: 14px; font-size: 13px; line-height: 1.5; }
+.proctor-preview .room-photos p { margin: 0 0 10px; }
+.proctor-detail .check-policy { font-size: 13px; color: #514b6e; margin: 10px 0; }
+@media(min-width: 760px) { .proctor-check .proctor-preview { position: sticky; top: 18px; } }
+.signal-review { display: grid; gap: 10px; justify-items: start; margin-top: 12px; }
+.signal-review label { width: 100%; }

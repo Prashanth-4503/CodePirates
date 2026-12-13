@@ -10,8 +10,6 @@ import {
   CodeXml,
   ScanLine,
   ShieldCheck,
-  ListChecks,
-  ChartNoAxesColumn,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Logo } from "./identity";
@@ -19,19 +17,12 @@ import { DoodleLoading } from "./doodle-loading";
 import { ErrorBox } from "./ui";
 import { GoogleButton, googleMessages, startGoogle } from "./google-sign-in";
 import { accountDestination, attemptPath } from "../lib/workspace-routes";
-import demo from "../api/demo_credentials.json";
 import {
   requestWhenReady,
   type Account,
   type Credentials,
   type Session,
 } from "./types";
-
-const roleIcons = {
-  admin: ListChecks,
-  evaluator: ChartNoAxesColumn,
-  candidate: CodeXml,
-};
 
 type CheckIn = {
   name: string;
@@ -157,22 +148,6 @@ export function AuthPortal({
           },
         },
       );
-      location.replace(destination());
-    } catch (failure) {
-      setError((failure as Error).message);
-      setBusy(false);
-    }
-  }
-
-  async function startDemo(email: string) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await requestWhenReady<Account>("/account/login", {
-        method: "POST",
-        data: { email, password: demo.password },
-      });
       location.replace(destination());
     } catch (failure) {
       setError((failure as Error).message);
@@ -447,32 +422,6 @@ export function AuthPortal({
                 <Link className="portal-forgot" href="/forgot-password">
                   Forgot your password?
                 </Link>
-              )}
-              {!signup && !invitation && returnTo !== "/join" && (
-                <section
-                  className="portal-demo"
-                  aria-labelledby="demo-access-title"
-                >
-                  <h2 id="demo-access-title">Try a demo role</h2>
-                  <div className="portal-demo-roles">
-                    {demo.accounts.map((account) => {
-                      const Icon =
-                        roleIcons[account.role as keyof typeof roleIcons];
-                      return (
-                        <button
-                          key={account.role}
-                          type="button"
-                          className="studio-btn quiet"
-                          disabled={busy || !ready}
-                          onClick={() => void startDemo(account.email)}
-                        >
-                          <Icon size={16} />
-                          {account.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
               )}
               <p className="portal-switch">
                 {signup ? "Already have an account?" : "New to ProofLoop?"}{" "}

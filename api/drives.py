@@ -397,7 +397,7 @@ def find_invite(connection, raw):
         FROM drive_invites i JOIN drives d ON d.id = i.drive_id
         LEFT JOIN training_invites t ON t.code = i.code LEFT JOIN training_members m ON m.id = t.member_id
         LEFT JOIN demo_workspaces demo ON demo.id = d.workspace_id
-        WHERE i.code = ?
+        WHERE i.code = ? AND demo.id IS NULL
     """), (code,)).fetchone()
     if not row:
         raise HTTPException(404, "This access code is invalid. Check your invitation and try again.")
@@ -409,11 +409,23 @@ def training_identity(user, email, demo_workspace):
             (user["workspace_id"] == demo_workspace if user["demo"] else not demo_workspace))
 
 
+DEVICE_COOKIE = "proofloop_checkin"
+
+
+def checkin_device(request, response):
+    device = request.cookies.get(DEVICE_COOKIE, "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", device):
+        device = secrets.token_urlsafe(32)
+        accounts.set_session_cookie(request, response, DEVICE_COOKIE, device)
+    return accounts.digest(device)
+
+
 @router.post("/check-in")
-def check_in(payload: CheckIn, request: Request):
+def check_in(payload: CheckIn, request: Request, response: Response):
     accounts.limit(request, "drive-inspect", 1600, 60)
     with store.db() as connection:
         _, row = find_invite(connection, payload.code)
+    checkin_device(request, response)
     status = drive_state(row[3], row[4])
     training = row[9] is not None
     user = accounts.current(request) if training else None
@@ -424,7 +436,7 @@ def check_in(payload: CheckIn, request: Request):
             "training": training, "signed_in": bool(user), "can_start": identified}
 
 
-def redeem(payload, request, initialize):
+def redeem(payload, request, response, initialize):
     accounts.limit(request, "drive-redeem", 800, 60)
     user = accounts.current(request)
     with store.db() as connection:
@@ -445,6 +457,7 @@ def redeem(payload, request, initialize):
             """), (user["id"], member_id, email, user["id"])).fetchone()
             if not member:
                 raise HTTPException(403, "This training invitation belongs to a different account.")
+        device = checkin_device(request, response)
         if not existing:
             challenge = json.loads(challenges)[challenge_id]
             record = initialize(challenge, json.loads(candidate)["name"])
@@ -452,6 +465,8 @@ def redeem(payload, request, initialize):
             if record.get("proctor"):
                 record["proctor"]["window_closes"] = closes
                 record["deadline"] = closes
+            if not member_id:
+                record["checkin_device"] = device
             if member_id:
                 record["account_id"] = user["id"]
                 record["training_round"] = title
@@ -469,4 +484,7 @@ def redeem(payload, request, initialize):
                 return record
             existing = connection.execute(store.sql("SELECT session_id FROM drive_invites WHERE code = ?"), (code,)).fetchone()[0]
         saved = connection.execute(store.sql("SELECT data, revision FROM sessions WHERE id = ?"), (existing,)).fetchone()
-    return {**json.loads(saved[0]), "_revision": saved[1]}
+    record = json.loads(saved[0])
+    if record.get("checkin_device") and record["checkin_device"] != device:
+        raise HTTPException(403, "This invitation has already been claimed. Resume in the original browser or contact your organizer.")
+    return {**record, "_revision": saved[1]}

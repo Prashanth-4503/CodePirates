@@ -7,7 +7,7 @@ from . import accounts, notifications, staff, store
 
 def issue_admin_invitation(email, *, workspace=None, workspace_id=None):
     email = accounts.normalized_email(email)
-    if email in accounts.DEMO_BY_EMAIL or email.endswith("@accounts.proofloop.test"):
+    if accounts.retired_email(email):
         raise ValueError("Use the administrator's own email address.")
     if bool(workspace) == bool(workspace_id):
         raise ValueError("Provide a new workspace name or an existing workspace ID.")

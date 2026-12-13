@@ -1,3 +1,4 @@
+from proctor_fixture import checks, photo
 import base64
 import json
 import os
@@ -267,7 +268,7 @@ class IdentityAndMailTests(unittest.TestCase):
         access = {"X-Session-Key": attempt["access"]}
         ready = candidate.post(path + "/ready", headers=access, json={
             "client": str(uuid.uuid4()), "consent": True, "camera": True,
-            "fullscreen": True, "visible": True, "lighting_ok": True,
+            "fullscreen": True, "visible": True, "lighting_ok": True, **checks(),
         }).json()
         access["X-ProofLoop-Proctor"] = ready["pass"]
         payload = {"id": str(uuid.uuid4()), "kind": "phone_visible"}
@@ -282,6 +283,16 @@ class IdentityAndMailTests(unittest.TestCase):
         self.assertEqual(outsider.get("/v1/evaluation/" + key).status_code, 404)
         self.assertEqual(owner.delete("/v1/team/members/" + member["id"]).status_code, 204)
 
+        url = f"/v1/evaluation/{key}/incidents/{payload['id']}/review"
+        decision = dict(decision="escalated", reason="Additional evidence requested", version=0)
+        self.assertEqual(outsider.put(url, json=decision).status_code, 404)
+        self.assertEqual(revoked.put(url, json=decision).status_code, 401)
+        self.assertEqual(evaluator.put(url, json=decision).json()["escalations"], 1)
+        self.assertEqual(owner.put(url, json=decision).status_code, 409)
+        result = owner.put(url, json={**decision, "decision": "cleared", "version": 1}).json()
+        self.assertEqual(result["escalations"], 0)
+        self.assertEqual(result["pending_reviews"], 0)
+        self.assertNotIn("Additional evidence requested", candidate.get("/v1/sessions/" + key, headers=access).text)
         delivered = []
         live_client = httpx.Client
         transport = httpx.MockTransport(lambda req: delivered.append(json.loads(req.content)) or

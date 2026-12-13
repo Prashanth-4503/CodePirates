@@ -1,3 +1,4 @@
+from proctor_fixture import checks, photo
 import io
 import base64
 import os
@@ -53,7 +54,7 @@ class AssessmentTests(unittest.TestCase):
         key = opened["session"]["id"]
         headers = {"X-Session-Key": opened["access"]}
         browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
-                   "visible": True, "lighting_ok": True}
+                   "visible": True, "lighting_ok": True, **checks()}
         return key, "/v1/sessions/" + key, headers, browser
 
     def test_proctor_check_gates_candidate_actions_and_sets_timer_at_start(self):
@@ -65,7 +66,7 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(store.due_assessments("deadline", time.time() + 86400), [self.sid.rsplit("/", 1)[-1]])
         denied = self.client.post(path + "/run", headers=headers)
         self.assertEqual(denied.status_code, 423)
-        for field in ("camera", "fullscreen", "visible", "lighting_ok", "consent"):
+        for field in ("camera", "fullscreen", "visible", "lighting_ok", "consent", "mic_ok", "vision_ok", "extensions_checked", "single_display", "room_checked"):
             denied = self.client.post(path + "/proctor/ready", headers=headers, json={**browser, field: False})
             self.assertEqual(denied.status_code, 422)
         started = self.client.post(path + "/proctor/ready", headers=headers, json=browser).json()
@@ -483,3 +484,28 @@ class AssessmentTests(unittest.TestCase):
                                "function solve() { return 0; }\nfunction postprocess(result) { return result; }",
                                [{"id": "sum", "name": "Sum", "args": [4, 7], "expected": 11}], "javascript")
         self.assertTrue(rows[0]["passed"], rows)
+
+    def test_setup_and_clip_review(self):
+        key, path, headers, browser = self.proctored_attempt()
+        for bad in ({"room": "invalid"}, {"desk": browser["room"]}, {"desk": ""}):
+            self.assertEqual(self.client.post(path + "/proctor/ready", headers=headers, json={**browser, **bad}).status_code, 422)
+        start = self.client.post(path + "/proctor/ready", headers=headers, json=browser).json()
+        self.assertNotIn(browser["room"], str(start))
+        auth = {**headers, "X-ProofLoop-Proctor": start["pass"]}
+        uid = str(uuid.uuid4())
+        frames = [photo(flip, (240, 180)) for flip in (False, True)]
+        self.assertEqual(self.client.post(path + "/proctor/incident", headers=auth,
+                         json=dict(id=uid, kind="phone_visible", frames=frames)).status_code, 200)
+        review = "/v1/evaluation/" + key
+        clip = review + "/incidents/" + uid + "/clip"
+        self.assertEqual(self.client.get(clip, headers=auth).status_code, 403)
+        staff = {"X-Workspace-Key": "local-integration-test"}
+        events = self.client.get(review, headers=staff).json()["events"]
+        self.assertEqual(sum(bool(e.get("setup_photo")) for e in events), 2)
+        self.assertTrue(any(e.get("has_clip") for e in events))
+        from PIL import Image
+        result = self.client.get(clip, headers=staff)
+        self.assertEqual(result.headers["cache-control"], "private, no-store")
+        self.assertEqual(Image.open(io.BytesIO(result.content)).n_frames, 2)
+        store.purge_incident_images(time.time() + 31 * 86400)
+        self.assertEqual(self.client.get(clip, headers=staff).status_code, 404)

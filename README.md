@@ -26,18 +26,6 @@ Set different random values for `ADMIN_ACCESS_KEY` and `EVALUATOR_ACCESS_KEY` in
 
 Open http://localhost:3000 to create a candidate account or try a timed practice assessment. The seed command adds five labeled synthetic scorecards using actual sandbox results and illustrative prompt and usage receipts. Open `/practice?mode=legacy` with the configured access keys to review them.
 
-### Demo sign-in
-
-On **Sign in**, choose **Administrator**, **Evaluator**, or **Candidate** under **Try a demo role**. You can also enter the credentials manually.
-
-| Role | Email |
-| --- | --- |
-| Administrator | `admin@demo.proofloop.test` |
-| Evaluator | `evaluator@demo.proofloop.test` |
-| Candidate | `candidate@demo.proofloop.test` |
-
-The public demo password is `ProofLoopDemo!2026` for all three. Each browser gets its own demo workspace, and **Switch demo role** keeps that workspace when you sign in as another demo user. Complete an attempt as the candidate, then switch to evaluator to review it. Seeded sample scorecards are copied into new demo workspaces when available.
-
 ### Provision hiring staff
 
 Public password and Google registration creates candidate accounts for personal practice. Staff access requires a one-time invitation for the recipient's email address.
@@ -116,7 +104,9 @@ The original prompt transcript and code revisions remain in storage. The compact
 
 ### Assessment proctoring
 
-New attempts open a system check before the timer starts. Use a desktop browser with camera permission and full-screen support. The check previews the camera, measures lighting and background movement locally, and can show a face-framing hint on browsers with face detection. The candidate acknowledges the incident evidence notice before enabling the camera. Active attempts created under an earlier release keep their original policy.
+Proctored attempts start with a consent screen. Use a desktop browser with WebGL, camera, microphone and full-screen support. Microphone testing checks for a signal and stops the audio track. The camera checks light, framing and stability. Extra displays block entry where the browser reports them. Candidates confirm one display and disabled extensions themselves. Offer an alternative assessment if a candidate cannot meet the device or room requirements.
+
+The candidate captures or uploads two views, one of their room and one of the desk. Local object detection and English OCR look for people, phones, books, legible text, calendar-like date clusters and multiple loose objects. Only accepted views are uploaded when starting. The server verifies image format, dimensions, contrast and distinct views and re-encodes them without metadata. Neither a photo nor a client report proves the room is clear. Photos can be staged. The timer starts only after acceptance and never extends a scheduled drive.
 
 The API issues a short-lived pass for assessment actions. Hiding the assessment tab, leaving full screen, or losing the camera pauses actions while the server timer continues. The third exit across tab switches and window exits, or the fifth counted flag, disqualifies the attempt. Blocked paste, drop, and bulk insertion can count toward the limit. The candidate sees whether a logged incident counted and when the next one will end the attempt. Network interruptions, typing bursts, and room conditions are review signals. Browser telemetry is client-reported. Source revisions, attempt limits, deadlines, and scores are enforced by the server.
 
@@ -124,7 +114,11 @@ The camera preview checks for a face out of frame, multiple faces, sustained hea
 
 A recorded phone incident adds a **Phone review** badge to the scorecard. With email delivery enabled, workspace assignments send one review alert per attempt to each workspace evaluator. Workspace admins receive the alert when the workspace has no evaluator. The email links to sign-in protected scorecards and camera evidence stays in ProofLoop.
 
-When available, a camera still is saved with a recorded incident. The camera preview and image checks run on the candidate's device, and ProofLoop stores no audio or continuous recording. Workspace-authorized evaluators can open the incident still in the scorecard for 30 days. The API removes expired images, and the Supabase scheduler runs a daily purge when the assessment host sleeps.
+The browser keeps up to 12 silent frames in memory at about four samples per second. A signal can attach a still and a short pre-incident recording. The API encodes frames as animated WebP, with a maximum of 30 clips per attempt. Tab-close delivery has a smaller upload limit and may include only a still. Network retries are best effort while the tab stays open. No continuous video or microphone audio is stored. Workspace reviewers can open media in the scorecard for 30 days. Expiry is enforced at read time and the evidence worker purges expired rows. Monitor storage and purge jobs before large drives.
+
+Named reviewers can clear or escalate an incident with a reason. The history stays private to reviewers. Decisions do not change scores or exit counts. New guest invitations bind to the first browser that redeems them via an HttpOnly cookie. If the cookie is lost the organizer must verify identity before issuing a replacement assessment. Keep codes private before redemption.
+
+Design references include [Pearson OnVUE requirements](https://www.pearsonvue.com/us/en/onvue/requirements.html) for cleared desks, devices and room checks and [Chrome management permissions](https://developer.chrome.com/docs/extensions/reference/api/management) for why ordinary web pages cannot audit all extensions. ProofLoop does not provide a native exam lockdown client or a 360-degree scan.
 
 ### Hosting
 

@@ -73,7 +73,10 @@ def summary(record, evaluator=True):
     if evaluator:
         usage = grading.token_metrics(record)
         result.update(saved=usage["estimated_saved"], token_metrics=usage)
-        if any(item.get("incident_kind") == "phone_visible" for item in record["events"]):
+        incidents = [e for e in record["events"] if e.get("incident_kind")]
+        result["pending_reviews"] = sum(not e.get("reviews") for e in incidents)
+        result["escalations"] = sum(bool(e.get("reviews")) and e["reviews"][-1]["decision"] == "escalated" for e in incidents)
+        if any(item["incident_kind"] == "phone_visible" and not item.get("reviews") for item in incidents):
             result["phone_review"] = True
         if "report" in record:
             result["report"] = record["report"]
@@ -107,7 +110,7 @@ def view(record, evaluator=False):
                             "usage": {key: turn["usage"][key] for key in ("input", "output")}} for turn in record["turns"]]
         if record["stage"] == "setup" or record.get("completion_reason") == "not_started":
             result.update(code="", adapter="", revisions=[], challenge={**result["challenge"], "description": "", "cases": []})
-        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "characters", "milliseconds")}
+        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews")}
                             for item in result["events"]]
     return result
 
@@ -122,6 +125,8 @@ def session(key, access, request):
     record = store.get("sessions", key)
     if not record or record["synthetic"] or not hmac.compare_digest(record["access"], access or ""):
         raise HTTPException(404, "Candidate session could not be found.")
+    if record.get("checkin_device") and accounts.digest(request.cookies.get(drives.DEVICE_COOKIE, "")) != record["checkin_device"]:
+        raise HTTPException(404, "Resume in the browser that claimed your invitation.")
     if record.get("account_id"):
         user = accounts.current(request)
         if not user or user["id"] != record["account_id"]:
@@ -368,8 +373,8 @@ def join(slug: str, payload: Join):
     return {"access": instance["access"], "session": view(instance)}
 
 @app.post("/v1/check-in/begin")
-def begin_drive(payload: drives.CheckIn, request: Request):
-    record = expire(drives.redeem(payload, request, initial))
+def begin_drive(payload: drives.CheckIn, request: Request, response: Response):
+    record = expire(drives.redeem(payload, request, response, initial))
     return {"access": record["access"], "session": view(record)}
 
 @app.get("/v1/candidate")
@@ -444,9 +449,16 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
             return {"session": view(record)}
         if not (payload.camera and payload.fullscreen and payload.visible and payload.lighting_ok):
             raise HTTPException(422, "Turn on your camera, improve the lighting and enter full screen.")
+        if not (payload.mic_ok and payload.vision_ok and payload.single_display and payload.extensions_checked):
+            raise HTTPException(422, "Complete the microphone, camera, display and extension checks.")
+        media = []
         if record["stage"] == "setup":
             if not payload.consent:
                 raise HTTPException(422, "Acknowledge the camera and incident evidence notice to start.")
+            media = proctoring.room_evidence(record, payload, time.time())
+            if time.time() >= record["deadline"]:
+                return {"session": view(expire(record))}
+            event(record, "Microphone signal, camera, lighting and full screen checked. Candidate confirmed one display and extensions disabled.", client_reported=True)
             proctoring.begin(record, payload.client, time.time())
         elif state["state"] == "active" and state["client"] == payload.client:
             return {"session": view(record), "pass": proctoring.issue(record)}
@@ -456,7 +468,7 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
             if record["stage"] != "disqualified":
                 proctoring.resume(record, payload.client)
                 event(record, "Proctor checks restored")
-        if store.save_session(record, notify_completion=record["stage"] == "disqualified"):
+        if store.save_session(record, media=media, notify_completion=record["stage"] == "disqualified"):
             result = {"session": view(record)}
             if record["stage"] != "disqualified":
                 result["pass"] = proctoring.issue(record)
@@ -487,7 +499,7 @@ def proctor_incident(key: str, payload: proctoring.Incident, request: Request, a
         if not evidence:
             return {"session": view(record)}
         if store.save_session(record, notify_completion=record["stage"] == "disqualified",
-                              incident_image=evidence if isinstance(evidence, tuple) else None,
+                              media=evidence if isinstance(evidence, list) else (),
                               notify_phone_review=payload.kind == "phone_visible"):
             return {"session": view(record)}
     raise HTTPException(409, "The incident could not be saved. Try again.")
@@ -847,6 +859,8 @@ def review(session_id: str, request: Request, tasks: BackgroundTasks, key: Admin
 @app.get("/v1/evaluation/{session_id}/incidents/{incident_id}/image")
 def review_incident_image(session_id: str, incident_id: str, request: Request, key: AdminKey = None):
     review_record(request, key, session_id)
+    if incident_id.startswith("clip-"):
+        raise HTTPException(404)
     picture = store.incident_image(session_id, incident_id, time.time())
     if not picture:
         raise HTTPException(404, "The incident image is unavailable or has expired.")
@@ -890,5 +904,39 @@ def adjust_rubric(session_id: str, criterion_id: str, payload: Adjustment, reque
         row["original"] = {field: row[field] for field in ("points", "source", "reason")}
     row.update(points=current, source="Evaluator", reason=payload.reason, review=False)
     event(record, "Rubric adjusted", criterion=criterion_id, previous=previous, score=current, reason=payload.reason)
+    save(record)
+    return view(record, evaluator=True)
+
+@app.get("/v1/evaluation/{session_id}/incidents/{incident_id}/clip")
+def review_incident_clip(session_id: str, incident_id: str, request: Request, key: AdminKey = None):
+    review_record(request, key, session_id)
+    clip = store.incident_image(session_id, "clip-" + incident_id, time.time())
+    if not clip:
+        raise HTTPException(404, "Recording unavailable or expired.")
+    return Response(base64.b64decode(clip), media_type="image/webp",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+class IncidentReview(BaseModel):
+    decision: Literal["cleared", "escalated"]
+    reason: str = Field(min_length=8, max_length=500)
+    version: int = Field(ge=0)
+
+
+@app.put("/v1/evaluation/{session_id}/incidents/{incident_id}/review")
+def review_signal(session_id: str, incident_id: str, payload: IncidentReview, request: Request):
+    reviewer = accounts.require(request)
+    if reviewer["role"] not in ("admin", "evaluator"):
+        raise HTTPException(403, "Workspace reviewers only.")
+    record = review_record(request, None, session_id)
+    target = next((row for row in record["events"] if row.get("incident_id") == incident_id and row.get("incident_kind")), None)
+    if not target:
+        raise HTTPException(404, "Incident not found.")
+    if active_operation(record) or payload.version != len(target.get("reviews", [])):
+        raise HTTPException(409, "The assessment changed. Refresh the review and retry.")
+    if len(payload.reason.strip()) < 8:
+        raise HTTPException(422, "Include your reason for this decision.")
+    target.setdefault("reviews", []).append({"decision": payload.decision, "reason": payload.reason.strip(),
+                                             "at": time.time(), "by": reviewer["id"], "name": reviewer["name"]})
     save(record)
     return view(record, evaluator=True)

@@ -94,7 +94,7 @@ function hasFinalScore(record: Summary) {
     (record.stage === "complete" || record.completion_reason === "time_limit");
 }
 
-function IncidentPhoto({ sessionId, incidentId, workspace }: { sessionId: string; incidentId: string; workspace: string }) {
+function IncidentPhoto({ sessionId, incidentId, workspace, clip = false }: { clip?: boolean; sessionId: string; incidentId: string; workspace: string }) {
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
 
@@ -103,12 +103,12 @@ function IncidentPhoto({ sessionId, incidentId, workspace }: { sessionId: string
   async function load() {
     setError("");
     try {
-      const response = await fetch("/api/v1/evaluation/" + sessionId + "/incidents/" + incidentId + "/image", {
+      const response = await fetch("/api/v1/evaluation/" + sessionId + "/incidents/" + incidentId + (clip ? "/clip" : "/image"), {
         headers: workspace ? { "X-Workspace-Key": workspace } : {},
         cache: "no-store",
         signal: AbortSignal.timeout(10000),
       });
-      if (!response.ok) throw new Error("This incident image is unavailable or has expired.");
+      if (!response.ok) throw new Error("This evidence is unavailable or has expired.");
       setImage(URL.createObjectURL(await response.blob()));
     } catch (failure) {
       setError((failure as Error).message);
@@ -118,8 +118,9 @@ function IncidentPhoto({ sessionId, incidentId, workspace }: { sessionId: string
   return (
     <div className="event-body integrity-photo">
       {image
-        ? <img src={image} alt="Camera still saved for this incident" width={360} />
-        : <button className="btn secondary small" type="button" onClick={load}>View incident image</button>}
+        ? <img src={image} alt={clip ? "Silent incident replay" : "Assessment camera photo"} width={360} />
+        : <button className="btn secondary small" type="button" onClick={load}>{clip ? "Play silent recording" : "View photo"}</button>}
+      {image && <button type="button" className="btn secondary small" onClick={() => setImage("")}>Close {clip ? "replay" : "photo"}</button>}
       <ErrorBox error={error} />
     </div>
   );
@@ -246,6 +247,19 @@ export function Evaluate({
       setError((failure as Error).message);
     }
   }
+  async function reviewIncident(id: string, version: number, decision: string, reason: string) {
+    if (!detail) return;
+    setError("");
+    try {
+      const updated = await request<ReviewedSession>("/evaluation/" + detail.id + "/incidents/" + id + "/review", {
+        method: "PUT", data: { decision, reason, version },
+      });
+      setDetail(current => current?.id === updated.id ? updated : current);
+      setRecords(rows => rows.map(row => row.id === updated.id ? { ...row, phone_review: updated.phone_review, pending_reviews: updated.pending_reviews, escalations: updated.escalations } : row));
+    } catch (failure) {
+      setError((failure as Error).message);
+    }
+  }
   async function saveNote() {
     if (!detail) return;
     try {
@@ -311,8 +325,10 @@ export function Evaluate({
               <h2>{detail.stage === "disqualified" ? "Assessment disqualified" : "Assessment integrity"}</h2>
               {detail.proctor.reason && <p>{detail.proctor.reason}</p>}
               <p>{detail.proctor.exits} exits (tab switches or window exits) · {detail.proctor.flags}/{detail.proctor.flag_limit} counted flags</p>
+              <p>{detail.pending_reviews ?? 0} awaiting review · {detail.escalations ?? 0} escalated</p>
               {detail.phone_review && <p><Pill tone="amber">Phone review</Pill> A camera check reported a possible phone.</p>}
-              <p>Review browser-reported incidents and any available camera stills in the timeline below.</p>
+              <p>{detail.events.filter(e => e.incident_id && !e.setup_photo && !e.counted).length} review signals · {detail.events.filter(e => e.has_clip).length} silent recordings · {detail.events.filter(e => e.setup_photo).length} setup photos</p>
+              <p>Check the evidence in the timeline before deciding. Browser detections can be wrong. Media expires {detail.proctor.retention_days} days after capture.</p>
             </section>
           )}
           {detail.finalizing ? (
@@ -428,7 +444,7 @@ export function Evaluate({
                   (r) => r.id === event.revision_id,
                 );
                 return (
-                  <details className="event" key={index}>
+                  <details className="event" key={event.incident_id || event.at + "-" + index}>
                     <summary>
                       <GitBranch size={15} />
                       <strong>{event.type}</strong>
@@ -436,12 +452,33 @@ export function Evaluate({
                     </summary>
                     {event.incident_id && (
                       <div className="event-body">
-                        {event.counted ? "Counted toward the flag limit" : "For evaluator review"}
+                        {event.setup_photo ? "Pre-assessment photo" : event.counted ? "Counted toward the flag limit" : "For evaluator review"}
                         {event.characters && event.milliseconds ? " · " + event.characters + " characters in " + (event.milliseconds / 1000).toFixed(1) + " seconds" : ""}
                       </div>
                     )}
+                    {event.incident_id && event.has_clip && (
+                      <IncidentPhoto key={detail.id + event.incident_id + "-clip"} clip sessionId={detail.id} incidentId={event.incident_id} workspace={workspace} />
+                    )}
                     {event.incident_id && event.has_image && (
-                      <IncidentPhoto sessionId={detail.id} incidentId={event.incident_id} workspace={workspace} />
+                      <IncidentPhoto key={detail.id + event.incident_id} sessionId={detail.id} incidentId={event.incident_id} workspace={workspace} />
+                    )}
+                    {event.incident_id && !event.setup_photo && !workspace && (
+                      <div className="event-body">
+                        {event.reviews?.map((review,i) => <p key={i}><strong>{review.name} · {review.decision}</strong> · {time(review.at)}<br />{review.reason}</p>)}
+                        <form className="signal-review" key={event.reviews?.length ?? 0} onSubmit={e => {
+                          e.preventDefault();
+                          const form = new FormData(e.currentTarget);
+                          void reviewIncident(event.incident_id!, event.reviews?.length ?? 0, String(form.get("decision")), String(form.get("reason")));
+                        }}>
+                          <label>Review outcome<select name="decision" required defaultValue="">
+                            <option value="" disabled>Select outcome</option><option value="cleared">Clear concern</option>
+                            <option value="escalated">Escalate for further review</option>
+                          </select></label>
+                          <label>Evidence and reason<textarea name="reason" minLength={8} maxLength={500} required /></label>
+                          <small>Visible to your review team. This leaves the original score and flag count intact.</small>
+                          <button type="submit" className="btn secondary small">Record review</button>
+                        </form>
+                      </div>
                     )}
                     {revision && (
                       <div className="event-body">
@@ -589,6 +626,8 @@ export function Evaluate({
                             {r.candidate}
                           </button>
                           {r.synthetic && <Pill>Synthetic</Pill>}
+                          {!!r.escalations && <Pill tone="amber">{r.escalations} escalated</Pill>}
+                          {!!r.pending_reviews && <Pill tone="amber">{r.pending_reviews} to review</Pill>}
                           {r.phone_review && <Pill tone="amber">Phone review</Pill>}
                           <small>{r.challenge.title}</small>
                           {r.report?.round_name && <small>{r.report.round_name}</small>}

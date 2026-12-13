@@ -426,7 +426,7 @@ export default function Page() {
               <>
                 <div className="page-heading">
                   <h1>Choose an assessment</h1>
-                  <p>Your timer starts after the camera and full-screen check.</p>
+                  <p>Use a desktop with a camera and mic. Your timer starts after room, desk and full-screen checks.</p>
                 </div>
                 <div className="challenge-list">
                   {challenges.map((c) => (
