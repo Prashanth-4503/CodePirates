@@ -10,4 +10,4 @@ ENV HF_HUB_OFFLINE=1
 RUN useradd --create-home --uid 10001 proofloop && chmod -R a+rX /opt/model-cache
 USER proofloop
 EXPOSE 8765
-CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8765}"]
+CMD ["sh", "-c", "exec uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8765} --timeout-keep-alive 65"]

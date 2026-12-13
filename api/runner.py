@@ -124,8 +124,26 @@ def sandbox_run(program, language):
     except (ValueError, KeyError, httpx.HTTPError) as error:
         raise RunnerError("Hosted runner is temporarily unavailable") from error
 
-def evaluate(code, adapter, cases, language):
+def wasi_run(program, language):
+    from . import wasi_pool
+    try:
+        return wasi_pool.run(program, language)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise RunnerError("The isolated grader restarted. Retry this revision.") from error
+
+
+def backend():
+    if os.getenv("PROOFLOOP_WASI_DIR"):
+        return "WASI"
     if os.getenv("PROOFLOOP_RUNNER_URL"):
+        return "Vercel Sandbox"
+    return "Judge0" if os.getenv("JUDGE0_URL") else "Docker"
+
+
+def evaluate(code, adapter, cases, language):
+    if os.getenv("PROOFLOOP_WASI_DIR"):
+        execution = wasi_run
+    elif os.getenv("PROOFLOOP_RUNNER_URL"):
         execution = sandbox_run
     elif os.getenv("JUDGE0_URL"):
         execution = judge_run

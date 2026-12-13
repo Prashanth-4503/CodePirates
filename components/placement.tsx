@@ -805,6 +805,25 @@ function DriveOverview({
   }, [refresh]);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
+  const [preparing, setPreparing] = useState(false);
+  const [report, setReport] = useState<{
+    runner: string; database: string; cases: number; seconds: number; seats: number;
+    provider: boolean; email: string; latest_start: number;
+  }>();
+  async function rehearse() {
+    if (preparing) return;
+    setPreparing(true);
+    setReport(undefined);
+    setCheckError("");
+    try {
+      setReport(await request<NonNullable<typeof report>>("/drives/" + id + "/readiness", { method: "POST" }));
+    } catch (failure) {
+      setCheckError((failure as Error).message);
+    } finally {
+      setPreparing(false);
+    }
+  }
+  const [checkError, setCheckError] = useState("");
   const [transfer, setTransfer] = useState<Invite>();
   const [reason, setReason] = useState("");
   const [replacing, setReplacing] = useState(false);
@@ -893,6 +912,22 @@ function DriveOverview({
               <strong>{drive.completed}</strong>
             </div>
           </div>
+          {drive.status === "scheduled" && <section className="dash-card">
+            <div className="dash-card-title">
+              <h2>Before check-in</h2>
+              <button className="studio-btn quiet" disabled={preparing} onClick={rehearse}>
+                {preparing ? "Testing solutions…" : "Check event setup"}
+              </button>
+            </div>
+            <p>Run the assigned solutions and their intentional bugs without using a candidate attempt.</p>
+            <ErrorBox error={checkError} />
+            {report && <div role="status">
+              <p><strong>{report.cases} cases verified</strong> · {report.runner} · {report.database} · {report.seconds}s</p>
+              <p>AI key {report.provider ? "configured" : "missing"} · Email {report.email} · {report.seats} invited</p>
+              <p>Start by <strong>{date(report.latest_start)}</strong> for the full time allowance.
+                Verify AI and email quotas separately. This check uses no AI calls or email.</p>
+            </div>}
+          </section>}
           <section className="dash-card">
             <div className="dash-card-title">
               <h2>Candidate roster</h2>

@@ -152,6 +152,7 @@ export type Summary = {
   proctor?: ProctorStatus;
   phone_review?: boolean;
   pending_reviews?: number;
+  review_required?: boolean;
   escalations?: number;
   finalizing?: boolean;
   evaluation_error?: string | null;

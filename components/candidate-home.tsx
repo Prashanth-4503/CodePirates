@@ -19,7 +19,7 @@ import { attemptPath } from "../lib/workspace-routes";
 
 type Attempt = Pick<
   Session,
-  "id" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason"
+  "id" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason" | "review_required"
 > & { training_round?: string };
 type TrainingRound = {
   code: string;
@@ -251,7 +251,7 @@ export function CandidateHome() {
                     <td>
                       {!attempt.finalizing && !attempt.evaluation_error &&
                       (attempt.stage === "complete" || attempt.completion_reason === "time_limit")
-                        ? format(attempt.score.total) + " / 100"
+                        ? format(attempt.score.total) + " / 100" + (attempt.review_required ? " · Provisional" : "")
                         : "—"}
                     </td>
                     <td>

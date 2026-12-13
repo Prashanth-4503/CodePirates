@@ -229,6 +229,34 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(len(record["revisions"]), 1)
         self.assertFalse(record["debug_results"])
 
+    def test_deferred_prompt_review_preserves_deadline_and_human_scores(self):
+        key = self.sid.rsplit("/", 1)[-1]
+        self.apply_ai(TEMPLATES[0]["reference"])
+        record = store.get("sessions", key)
+        record["deadline"] = time.time() - 1
+        store.save_session(record)
+        def evaluate(source, adapter, cases, language):
+            return [{**case, "actual": case["expected"], "error": None, "passed": True} for case in cases]
+        with patch.dict(os.environ, PROOFLOOP_ASSESSMENT_WORKER="external"), patch.object(
+                runner, "evaluate", side_effect=evaluate), patch.object(
+                grading, "laya_scores", return_value=({}, "review-required")) as model:
+            process_due_assessments("deadline")
+            process_due_assessments("submission")
+            model.assert_not_called()
+            saved = store.get("sessions", key)
+            self.assertEqual(saved["laya_status"], "queued")
+            self.assertEqual(saved["ended_at"], record["deadline"])
+            saved["graded_rubric"][0].update(points=10, source="Evaluator", review=False)
+            store.save_session(saved)
+            self.assertEqual(process_due_assessments("rubric"), 1)
+            self.assertEqual(process_due_assessments("rubric"), 0)
+            model.assert_called_once()
+            checked = store.get("sessions", key)
+            self.assertEqual(checked["graded_rubric"][0]["source"], "Evaluator")
+            self.assertEqual(checked["graded_rubric"][0]["points"], 10)
+            self.assertTrue(grading.review_required(checked))
+            self.assertNotIn("rubric_job", checked)
+
     def test_deadline_uses_the_applied_revision_with_no_candidate_poll(self):
         key = self.sid.rsplit("/", 1)[-1]
         applied = self.apply_ai(TEMPLATES[0]["reference"])

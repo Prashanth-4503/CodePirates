@@ -312,9 +312,14 @@ def insert_session(connection, record):
 def index_assessment_job(connection, record):
     operation = record.get("operation") or {}
     queued = operation.get("kind") == "submit" and "final" in operation
-    if not record["synthetic"] and (queued or record["stage"] in ("build", "debug")):
-        kind = "submission" if queued else "deadline"
-        due = operation["until"] if queued else max(record["deadline"], operation.get("until", 0))
+    rubric = record.get("rubric_job")
+    if not record["synthetic"] and (queued or rubric or record["stage"] in ("build", "debug")):
+        if queued:
+            kind, due = "submission", operation["until"]
+        elif rubric:
+            kind, due = "rubric", rubric["until"]
+        else:
+            kind, due = "deadline", max(record["deadline"], operation.get("until", 0))
         connection.execute(sql("""
             INSERT INTO assessment_jobs (session_id, kind, available_at) VALUES (?, ?, ?)
             ON CONFLICT (session_id) DO UPDATE SET kind = excluded.kind, available_at = excluded.available_at

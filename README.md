@@ -174,3 +174,22 @@ PROOFLOOP_ASSESSMENT_WORKER=external docker compose --profile grading up -d --bu
 Keep at least one grader running in external mode. Monitor the age and count of due rows in `assessment_jobs` and alert on worker exits. Keep the same environment and profile on subsequent deployments. The default embedded mode can also run alongside extra graders. Each replica needs separate memory for Laya and a PostgreSQL connection pool. Each defaults to four concurrent grades and three simultaneous case executions. Set `PROOFLOOP_GRADERS` and `PROOFLOOP_CASE_SLOTS` only after confirming runner and database capacity. Public test runs also use the API's case slots. Requests for the local model that cannot obtain a slot use the rubric fallback and require review.
 
 For 100 candidates, rehearse with the actual AI and isolated runner quotas, including a cold start, a synchronized submission and an unattended deadline. A successful Retry Scheduler build and repair can require 2,000 isolated case runs across 100 seats before public runs and retries. Reserve email quota for invitations, receipts, summaries and reviewer notifications. Phone notices are grouped by drive and reviewer in five-minute intervals. Every accepted incident remains on the attempt. A setup-only device transfer requires an organizer to verify identity and securely share the replacement QR. The transfer invalidates the old code and browser, preserves the attempt and never extends the event deadline.
+
+### Event runner and score review
+
+The hosted assessment service checks out SHA-256-pinned CPython 3.15.2 and QuickJS-NG 0.18.0 WASI releases. Wasmtime runs each case in a new 128 MiB store with instruction fuel, bounded output, and a parent watchdog. The Python guest sees a read-only standard library. Neither guest inherits host credentials, network access or writable directories. Use standard Python and portable JavaScript. Native modules, Node APIs and third-party packages are unsupported. The original isolated runner remains a provisioning fallback. Check the active backend in the drive setup before opening invitations.
+
+To reproduce on Linux from the project root with the API virtual environment active, run:
+
+```sh
+python -m pip install wasmtime==51.0.0
+export PROOFLOOP_WASI_DIR="$(mktemp -d)"
+bash scripts/install-wasi.sh "$(command -v python)"
+python -m unittest discover -s tests -p test_event_runner.py -v
+```
+
+Only configure this directory on an instance provisioned for WASI. It takes precedence over Judge0. Keep it private and outside the checkout. Rebuild the trusted runtime on version changes. The default portable deployment continues to use Judge0.
+
+For a scheduled drive, use **Check event setup** to execute the frozen reference solutions and regressions. This does not test external quotas. Budget one AI request per candidate per expected turn, including input and completion tokens. Check per-minute and daily limits. Rehearse with your actual devices and mail provider before the event.
+
+The server records the submission time separately from processing time. Automated test scoring and initial prompt rubric scoring complete before the asynchronous Laya review. Unconfirmed results remain provisional. An evaluator can inspect pending criteria, adjust individual points and confirm the remaining rubric with a reason. Integrity reviews and escalations are independent. Only confirmed scores enter the confirmed average and the confirmed score column. Use Attempt ID to join all three Excel sheets.

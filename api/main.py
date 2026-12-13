@@ -65,6 +65,7 @@ def summary(record, evaluator=True):
             "evaluation_error": (record.get("last_submission") or {}).get("error") if record["stage"] in ("complete", "expired") else None}
     if record.get("proctor"):
         result["proctor"] = proctoring.status(record)
+    result["review_required"] = grading.review_required(record)
     if not evaluator and record["stage"] in ("build", "debug"):
         result["score"] = grading.score({**record, "debug_results": [],
                                          "build_results": record["build_results"] if record["stage"] == "debug" else []})
@@ -106,7 +107,7 @@ def view(record, evaluator=False):
                             "usage": {key: turn["usage"][key] for key in ("input", "output")}} for turn in record["turns"]]
         if record["stage"] == "setup" or record.get("completion_reason") == "not_started":
             result.update(code="", adapter="", revisions=[], challenge={**result["challenge"], "description": "", "cases": []})
-        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id") and not (key == "reason" and "organizer_id" in item)}
+        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id", "reviewer") and not (key == "reason" and ("organizer_id" in item or "reviewer" in item))}
                             for item in result["events"]]
     return result
 
@@ -311,7 +312,7 @@ def readiness():
 
 @app.get("/health")
 def health():
-    runner_name = "Vercel Sandbox" if os.getenv("PROOFLOOP_RUNNER_URL") else "Judge0" if os.getenv("JUDGE0_URL") else "Docker"
+    runner_name = runner.backend()
     return {"status": "ok", "model": intelligence.MODEL, "provider_configured": bool(os.getenv("GROQ_API_KEY")),
             "runner": runner_name, "release": os.getenv("PROOFLOOP_RELEASE"),
             "database": "postgres" if store.DATABASE_URL else "sqlite"}
@@ -330,6 +331,32 @@ def dispatch_notifications(request: Request, readiness: bool = False):
 @app.get("/v1/challenges")
 def challenges():
     return [packed_challenge(record) for record in store.collection("challenges") if record["published"]]
+
+@app.post("/v1/drives/{drive_id}/readiness")
+def event_readiness(drive_id: str, request: Request):
+    user = accounts.require(request, admin=True)
+    with store.db() as connection:
+        _, _, opens, closes, encoded = drives.owned_drive(connection, user["workspace_id"], drive_id)
+        seats = connection.execute(store.sql("SELECT count(*) FROM drive_invites WHERE drive_id = ?"),
+                                   (drive_id,)).fetchone()[0]
+    accounts.limit(request, "readiness", 2, 60, subject=drive_id)
+    if opens <= time.time() < closes:
+        raise HTTPException(409, "Checks are disabled during the event to keep grading capacity available.")
+    if runner.backend() == "Vercel Sandbox":
+        raise HTTPException(503, "The fallback runner is active. Check sandbox quotas before starting a large drive.")
+    import json
+    pool = json.loads(encoded)
+    started = time.monotonic()
+    # Only verify frozen copies, never live drafts or candidate submissions.
+    cases = 0
+    for task in pool.values():
+        result = verify_challenge(task)
+        cases += result["build_passed"] + result["debug_case_count"]
+    return {"runner": runner.backend(), "cases": cases, "seconds": round(time.monotonic() - started, 1),
+            "database": "PostgreSQL" if store.DATABASE_URL else "SQLite",
+            "provider": bool(os.getenv("GROQ_API_KEY")), "email": notifications.mail_mode(),
+            "seats": seats, "latest_start": closes - max(task["minutes"] for task in pool.values()) * 60}
+
 
 @app.get("/v1/admin/challenges")
 def admin_index(request: Request, key: AdminKey = None):
@@ -665,10 +692,16 @@ def grade_submission(record, final, automatic=False):
             record["stage"] = "expired" if automatic else "complete"
     if record["stage"] in ("complete", "expired"):
         adjudicated = {row["id"]: row for row in record.get("graded_rubric", []) if row["source"] == "Evaluator"}
-        rubric, record["laya_status"] = grading.rubric_score(record)
+        # The deterministic rubric produces the same points even if Laya is
+        # unavailable. Run corroboration independently of candidate grading.
+        defer = (bool(record["turns"]) and not record["synthetic"] and
+                 os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") != "0" and bool(queued_submission(record)))
+        rubric, record["laya_status"] = grading.rubric_score(record, use_laya=not defer)
+        if defer:
+            record.update(laya_status="queued", rubric_job={"until": time.time(), "attempts": 0})
         record["graded_rubric"] = [adjudicated.get(row["id"], row) for row in rubric]
         record["graded_turn_count"] = len(record["turns"])
-        record["ended_at"] = record["deadline"] if automatic else time.time()
+        record["ended_at"] = record["deadline"] if automatic else (queued_submission(record) or {}).get("received_at", time.time())
         record["completion_reason"] = "time_limit" if automatic else "submitted"
         event(record, "Deadline submission evaluated" if automatic else "Assessment completed")
 
@@ -676,12 +709,37 @@ def grade_submission(record, final, automatic=False):
 def queue_submission(record, request_id, final, automatic=False):
     revision_id = record["revisions"][-1]["id"]
     record["operation"] = {"id": request_id, "kind": "submit", "final": final, "automatic": automatic,
-                           "revision_id": revision_id, "until": 0, "worker": None, "attempts": 0}
+                           "revision_id": revision_id, "received_at": time.time(), "until": 0, "worker": None, "attempts": 0}
     event(record, "Deadline submission saved" if automatic else "Submission received", revision_id=revision_id)
 
 
+def corroborate(record):
+    job = record.get("rubric_job")
+    if not job or job["until"] > time.time() or queued_submission(record):
+        return
+    owner = identifier()
+    job.update(owner=owner, until=time.time() + 90, attempts=job["attempts"] + 1)
+    if not store.save_session(record):
+        return
+    rows, status = grading.rubric_score(record)
+    for _ in range(4):
+        current = store.get("sessions", record["id"])
+        if not current or current.get("rubric_job", {}).get("owner") != owner:
+            return
+        if status == "unavailable" and job["attempts"] < 3:
+            current["rubric_job"]["until"] = time.time() + 30 * job["attempts"]
+        else:
+            overrides = {r["id"]: r for r in current["graded_rubric"] if r["source"] == "Evaluator"}
+            current["graded_rubric"] = [overrides.get(row["id"], row) for row in rows]
+            current["laya_status"] = status
+            del current["rubric_job"]
+            event(current, "Prompt rubric checked", source=status)
+        if store.save_session(current):
+            return
+
+
 def process_due_assessments(kind):
-    keys = store.due_assessments(kind, time.time(), limit=1 if kind == "submission" else 128)
+    keys = store.due_assessments(kind, time.time(), limit=1 if kind in ("submission", "rubric") else 128)
     for key in keys:
         try:
             record = store.get("sessions", key)
@@ -689,6 +747,8 @@ def process_due_assessments(kind):
                 continue
             if kind == "deadline":
                 expire(record)
+            elif kind == "rubric":
+                corroborate(record)
             elif operation := queued_submission(record):
                 process_submission(key, operation["id"])
         except Exception:
@@ -697,7 +757,7 @@ def process_due_assessments(kind):
 
 
 def start_assessment_workers():
-    return [asyncio.create_task(assessment_worker(kind)) for kind in ("deadline", "evidence")] + [
+    return [asyncio.create_task(assessment_worker(kind)) for kind in ("deadline", "evidence", "rubric")] + [
         asyncio.create_task(submission_dispatcher())
     ]
 
@@ -750,8 +810,12 @@ async def assessment_worker(kind):
                 await asyncio.to_thread(store.purge_incident_images, time.time())
                 await asyncio.sleep(3600)
                 continue
-            await asyncio.sleep(2)
-            await asyncio.to_thread(process_due_assessments, kind)
+            if kind == "rubric":
+                count = await asyncio.to_thread(process_due_assessments, kind)
+                await asyncio.sleep(0.1 if count else 3)
+            else:
+                await asyncio.sleep(2)
+                await asyncio.to_thread(process_due_assessments, kind)
         except Exception:
             logger.exception("Assessment worker will retry.")
             await asyncio.sleep(10)
@@ -801,7 +865,7 @@ def complete_submission(current, request_id, result=None, error=None, original_e
         record["laya_status"] = "review-required" if record["turns"] else "no-prompts"
         record["graded_turn_count"] = len(record["turns"])
         event(record, "Deadline evaluation needs review", revision_id=current["revisions"][-1]["id"])
-    store.save_session(record, notify_completion=record["stage"] in ("complete", "expired"))
+    return store.save_session(record, notify_completion=record["stage"] in ("complete", "expired"))
 
 
 def process_submission(key, request_id):
@@ -848,7 +912,15 @@ def process_submission(key, request_id):
     else:
         if error and current_operation.get("automatic"):
             error = "The deadline revision is saved. The test runner could not finish grading it. An evaluator can review the saved work."
-        complete_submission(current, request_id, result=None if error else record, error=error, original_events=original_events)
+        # A camera event can advance the revision between reading and saving a
+        # grade. Merge against the latest revision without re-executing the suite.
+        for _ in range(5):
+            result = None if error else copy.deepcopy(record)
+            if complete_submission(current, request_id, result=result, error=error, original_events=original_events):
+                break
+            current = store.get("sessions", key)
+            if not current or (queued_submission(current) or {}).get("worker") != worker:
+                break
 
 
 @app.post("/v1/sessions/{key}/submit")
@@ -946,6 +1018,31 @@ def note(session_id: str, payload: Notes, request: Request, key: AdminKey = None
     event(record, "Evaluator note saved")
     save(record)
     return {"saved": True}
+
+class AcceptRubric(BaseModel):
+    version: int = Field(ge=0)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@app.put("/v1/evaluation/{session_id}/confirm-rubric")
+def confirm_rubric(session_id: str, payload: AcceptRubric, request: Request):
+    user = accounts.require(request)
+    record = review_record(request, None, session_id)
+    if (record["_revision"] != payload.version or active_operation(record) or
+            record.get("rubric_job") or record["stage"] not in ("complete", "expired") or
+            (record.get("last_submission") or {}).get("state") == "failed"):
+        raise HTTPException(409, "The assessment is still processing or has changed. Reopen the scorecard.")
+    pending = [row for row in record.get("graded_rubric", []) if row["review"]]
+    if not pending or len(payload.reason.strip()) < 5:
+        raise HTTPException(422, "Review the flagged criteria and provide a reason.")
+    for row in pending:
+        row["original"] = {key: row[key] for key in ("points", "source", "reason")}
+        row.update(review=False, source="Evaluator")
+    event(record, "Prompt rubric confirmed", reason=payload.reason.strip(), reviewer=user["name"],
+          criteria=[r["id"] for r in pending])
+    save(record)
+    return view(record, evaluator=True)
+
 
 @app.put("/v1/evaluation/{session_id}/rubric/{criterion_id}")
 def adjust_rubric(session_id: str, criterion_id: str, payload: Adjustment, request: Request, key: AdminKey = None):

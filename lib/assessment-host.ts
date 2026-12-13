@@ -48,7 +48,7 @@ async function ensureSandbox(release: string, token: string, races: boolean) {
     ...(races ? { region: raceRegion } : {}),
     persistent: !races,
     ports: [port],
-    resources: { vcpus: 1 },
+    resources: { vcpus: races ? 1 : 2 },
     timeout: (races ? 15 : 40) * 60 * 1000,
   };
   async function openSandbox() {
@@ -129,7 +129,7 @@ async function ensureSandbox(release: string, token: string, races: boolean) {
       detached: true,
     });
     if (!races) {
-      const deadline = Date.now() + 65_000;
+      const deadline = Date.now() + 115_000;
       do {
         await delay(650);
         current = await health(baseUrl, token);

@@ -115,6 +115,12 @@ def review_counts(record):
                 phone_review=any(e["incident_kind"] == "phone_visible" for e in pending))
 
 
+def review_required(record):
+    reviews = review_counts(record)
+    return bool(reviews["pending_reviews"] or reviews["escalations"] or record.get("rubric_job")
+                or any(row["review"] for row in record.get("graded_rubric", [])))
+
+
 def export(records):
     workbook = Workbook()
     scores = workbook.active
@@ -123,13 +129,13 @@ def export(records):
                    "Full-history total (est.)", "Input avoided (est.)", "Cached input (included)", "Debug prompts",
                    "Grading status", "Completion reason", "Ended (UTC)", "Build revision", "Debug revision",
                    "Integrity flags", "Window exits", "Disqualification reason",
-                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review"])
+                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review", "Rubric checks pending", "Review status", "Confirmed score /100"])
     usage = workbook.create_sheet("Token analytics")
     usage.append(["Candidate", "Request", "Model", "Input", "Output", "Cached input", "Full history estimate", "Compact estimate", "Estimated saved", "Source",
-                  "Phase", "Estimator", "Reasoning (included in output)"])
+                  "Phase", "Estimator", "Reasoning (included in output)", "Attempt ID"])
     evidence = workbook.create_sheet("Rubric evidence")
     evidence.append(["Candidate", "Criterion", "Points", "Maximum", "Reason", "Prompt excerpt", "Source", "Review needed", "Confidence", "Original points", "Original evaluator",
-                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason"])
+                     "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID"])
     reporting_label = {"individual": "Individual assessment", "cohort": "Training cohort",
                        "placement": "Placement drive", "practice": "Practice", "synthetic": "Synthetic"}
     for record in records:
@@ -147,6 +153,7 @@ def export(records):
         points = ([None] * 5 if status == "Disqualified" else [result[k] for k in ("quality", "improvement", "build", "debug", "total")])
         proctor = record.get("proctor") or {}
         reviews = review_counts(record)
+        confirmed = status == "Graded" and not review_required(record)
         scores.append([record["candidate"], record["challenge"]["title"], record["stage"], *points,
                        metrics["total"], record["challenge"]["budget"], record["synthetic"], result["laya"],
                        metrics["estimated_full_history_total"], metrics["estimated_saved"], metrics["cache_hits"], metrics["debug_prompts"],
@@ -154,17 +161,20 @@ def export(records):
                        record.get("build_revision"), record.get("debug_revision"),
                        proctor.get("flags"), proctor.get("exits"), proctor.get("reason") if status == "Disqualified" else None,
                        reporting_label.get(report.get("source")), report.get("group_name"), report.get("round_name"),
-                       record["id"], reviews["pending_reviews"], reviews["escalations"], reviews["phone_review"]])
+                       record["id"], reviews["pending_reviews"], reviews["escalations"], reviews["phone_review"],
+                       sum(row["review"] for row in result["rubric"]),
+                       "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
+                       result["total"] if confirmed else None])
         for turn in record["turns"]:
             totals, context = turn["usage"], turn["context"]
             usage.append([record["candidate"], turn["id"], turn["model"], totals["input"], totals["output"], totals["cached"],
                           context["full"], context["compact"], context["saved"], "Synthetic" if record["synthetic"] else "Provider",
-                          turn_stage(turn), context.get("estimator", "Legacy estimate"), totals.get("reasoning")])
+                          turn_stage(turn), context.get("estimator", "Legacy estimate"), totals.get("reasoning"), record["id"]])
         for row in result["rubric"]:
             evidence.append([record["candidate"], row["label"], row["points"], row["maximum"], row["reason"], row["evidence"],
                              row["source"], row["review"], row["confidence"], (row.get("original") or {}).get("points"), (row.get("original") or {}).get("source"),
                              row.get("stage"), row.get("turn_id"), row.get("case_name"), row.get("run_id"), row.get("revision_id"),
-                             row.get("laya_suggested_points"), row.get("review_reason")])
+                             row.get("laya_suggested_points"), row.get("review_reason"), record["id"]])
     for sheet in workbook:
         sheet.freeze_panes = "C2"
         sheet.auto_filter.ref = sheet.dimensions

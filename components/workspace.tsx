@@ -242,6 +242,8 @@ export function Workspace({
   const [promptError, setPromptError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [clock, setClock] = useState(() => performance.now());
+  const [retryAt, setRetryAt] = useState(0);
+  const cooldown = Math.max(0, Math.ceil((retryAt - clock) / 1000));
   const [clockOffset, setClockOffset] = useState(() =>
     (incoming.server_now ? incoming.server_now * 1000 : Date.now()) - performance.now(),
   );
@@ -361,7 +363,7 @@ export function Workspace({
           );
         }
         if (next.busy || next.stage === "build" || next.stage === "debug" || next.stage === "setup")
-          timer = window.setTimeout(poll, next.busy || timedOut ? 1600 : 15000);
+          timer = window.setTimeout(poll, (next.busy || timedOut ? 1800 : 15000) + Math.random() * 700);
       } catch (failure) {
         if (controller.signal.aborted) return;
         if (
@@ -392,7 +394,7 @@ export function Workspace({
     }
     window.addEventListener("online", now);
     document.addEventListener("visibilitychange", visible);
-    timer = window.setTimeout(poll, session.busy || timedOut ? 700 : 12500);
+    timer = window.setTimeout(poll, (session.busy || timedOut ? 700 : 12500) + Math.random() * 500);
     return () => {
       controller.abort();
       window.clearTimeout(timer);
@@ -622,7 +624,11 @@ export function Workspace({
       ) {
         setError(current?.submission?.error || "");
       } else if (path === "/prompt") {
-        setPromptError(problem.message);
+        if (failure instanceof RequestError && failure.status === 429) {
+          const wait = Math.max(1, failure.retryAfter || 5);
+          setRetryAt(performance.now() + (wait + Math.random() * 2) * 1000);
+          setPromptError("");
+        } else setPromptError(problem.message);
       } else {
         setError(problem.message);
       }
@@ -633,7 +639,7 @@ export function Workspace({
   }
 
   function send() {
-    if (disabled || !draft.trim() || estimate?.budget?.can_send === false) return;
+    if (cooldown || disabled || !draft.trim() || estimate?.budget?.can_send === false) return;
     const saved = pendingPrompt.current;
     const requestId = saved?.text === draft && saved?.revision === revisionId && saved?.evidence === attached
       ? saved.requestId || crypto.randomUUID()
@@ -773,7 +779,7 @@ export function Workspace({
           {session.evaluation_error ? (
             <p role="status">{session.evaluation_error}</p>
           ) : (
-            <p>Final score <strong>{format(session.score.total)} / 100</strong></p>
+            <p>{session.review_required ? "Provisional score · review pending" : "Final score"} <strong>{format(session.score.total)} / 100</strong></p>
           )}
           <ScoreTiles score={session.score} />
         </div>
@@ -1013,6 +1019,9 @@ export function Workspace({
                 {busy === "Generating proposal…" && (
                   <DoodleLoading label="Generating proposal…" />
                 )}
+                {cooldown > 0 && <p className="composer-status">
+                  AI capacity reached. Your draft is saved. Try again in {cooldown}s.
+                </p>}
                 {promptError && (
                   <p className="composer-status composer-error" role="alert">
                     {promptError}{" "}
@@ -1080,6 +1089,7 @@ export function Workspace({
                     aria-label="Send prompt"
                     disabled={
                       disabled ||
+                      cooldown > 0 ||
                       !draft.trim() ||
                       estimate?.budget?.can_send === false
                     }

@@ -72,6 +72,24 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["id"]
 
+    def test_drive_rehearsal_uses_only_frozen_tasks_and_never_creates_attempts(self):
+        path = "/v1/drives/" + self.make_drive()
+        check = path + "/readiness"
+        other = self.client()
+        self.register_admin(other, "other@example.test")
+        self.assertEqual(other.post(check).status_code, 404)
+        with patch("api.main.verify_challenge", return_value={"build_passed": 6, "debug_case_count": 6}) as verify:
+            result = self.owner.post(check)
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual((verify.call_count, result.json()["cases"]), (2, 24))
+            self.assertNotIn("reference", result.text)
+            self.assertEqual(self.owner.get(path).json()["started"], 0)
+            with store.db() as connection:
+                connection.execute(store.sql("UPDATE drives SET opens = ? WHERE id = ?"),
+                                   (int(time.time()) - 60, path.split("/")[-1]))
+            self.assertEqual(self.owner.post(check).status_code, 409)
+            self.assertEqual(verify.call_count, 2)
+
     def test_scheduled_check_in_atomic_resume_and_export(self):
         drive_id = self.make_drive()
         detail = self.owner.get("/v1/drives/" + drive_id).json()

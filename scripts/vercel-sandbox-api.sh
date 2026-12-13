@@ -23,4 +23,13 @@ if [[ ! -f "$venv/proofloop-requirements" || "$(cat "$venv/proofloop-requirement
 fi
 export HF_HUB_OFFLINE=1
 
-exec "$venv/bin/python" -m uvicorn api.main:app --host 0.0.0.0 --port 8765
+# Install in the persistent volume. Fall back to the original isolated backend
+# when a release asset is unavailable. Never execute submissions on the host.
+export PROOFLOOP_WASI_DIR=/vercel/sandbox/proofloop-wasi-51
+if ! ( "$venv/bin/python" -c 'import wasmtime' 2>/dev/null ||
+       uv pip install --python "$venv/bin/python" wasmtime==51.0.0 ) ||
+   ! bash scripts/install-wasi.sh "$venv/bin/python"; then
+  echo "WASI provisioning failed. Using isolated per-case runner." >&2
+  unset PROOFLOOP_WASI_DIR
+fi
+exec "$venv/bin/python" -m uvicorn api.main:app --host 0.0.0.0 --port 8765 --timeout-keep-alive 65
