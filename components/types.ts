@@ -150,6 +150,8 @@ export type Summary = {
   ended_at?: number | null;
   completion_reason?: "time_limit" | "submitted" | "not_started" | "integrity_limit" | null;
   proctor?: ProctorStatus;
+  decision?: {action: "clear" | "reject" | "retest"; reason?: string; name?: string; at?: number; replacement?: string};
+  retest_of?: string;
   phone_review?: boolean;
   pending_reviews?: number;
   review_required?: boolean;

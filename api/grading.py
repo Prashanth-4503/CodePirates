@@ -48,17 +48,29 @@ def rubric_turns(turns):
 def rule_levels(initial, followup):
     prompt = initial.get("prompt", "")
     match = lambda pattern: bool(re.search(pattern, prompt, re.I))
-    return dict(contract=int(match(r"\bsolve\b|\bfunction\b")) + int(match(r"return|output")),
-                constraints=int(match(r"must|only|use|avoid")) + int(match(r"\bPython\b|\blibrary\b|\bcomplexity\b|\binteger\b")),
-                examples=int(match(r"example|edge|zero|empty|boundary")) + int(match(r"expected|returns? [0-9]|None|null")),
-                verification=int(match(r"test|verify|assert")) + int(match(r"test .*\b(0|empty|overdue|boundary|exhausted)\b|assert")),
+    interface = match(r"\b(solve|function|inputs?|arguments?|parameters?)\b|\bsolve\(")
+    output = match(r"\b(returns?|outputs?|produce|yield)\b")
+    constraint = match(r"\b(must|only|use|avoid|without|preserve|keep|never)\b")
+    specific = match(r"\b(python|javascript|library|libraries|complexity|integers?|linear|constant|in.place)\b|\bO\(")
+    edge = match(r"\b(examples?|edge|zero|empty|boundary|negative|exhausted|overdue|duplicates?)\b|=>|->")
+    expectation = match(r"\b(expected|returns?|none|null|undefined)\b|=>|->")
+    verify = match(r"\b(tests?|verify|assert|validate|check)\b")
+    concrete = match(r"\b(tests?|verify|assert|validate|check)\b.{0,100}(\d|\b(empty|overdue|boundary|exhausted|zero|negative|duplicates?|none|null)\b|==)")
+    return dict(contract=int(interface) + int(output),
+                constraints=int(constraint) + int(specific),
+                examples=int(edge) + int(edge and expectation),
+                verification=int(verify) + int(concrete),
                 **(followup_levels(followup) if followup else {"evidence": 0, "focus": 0}))
 
 
 def rubric_score(record, use_laya=True):
     initial, followup = rubric_turns(record["turns"])
-    model, status = laya_scores(record["challenge"], initial, followup) if use_laya else ({}, "synthetic-reference")
     levels = rule_levels(initial, followup)
+    # Only ambiguous (partial credit) anchors need independent corroboration.
+    partial = [row for row in record["challenge"]["rubric"] if levels[row["id"]] == 1]
+    model, status = {}, "automatic" if use_laya else "synthetic-reference"
+    if use_laya and partial:
+        model, status = laya_scores({**record["challenge"], "rubric": partial}, initial, followup)
     rows = []
     for row in record["challenge"]["rubric"]:
         key = row["id"]
@@ -75,13 +87,13 @@ def rubric_score(record, use_laya=True):
                      "turn_id": turn.get("id"), "stage": turn_stage(turn) if turn else None,
                      "case_name": case.get("name"), "run_id": case.get("run_id"), "revision_id": case.get("revision_id"),
                      "source": "Laya" if usable else ("Rule-based" if turn else "No evidence"),
-                     "review": bool(turn and not usable), "confidence": decision["confidence"] if decision else None,
+                     "review": bool(decision and not usable), "confidence": decision["confidence"] if decision else None,
                      "laya_suggested_points": decision["level"] * maximum / 2 if decision else None,
                      "review_reason": ("The model abstained or confidence was below the review threshold." if decision["review"]
                                        else "The model and rubric checks disagreed.") if decision and not usable else None})
     if status == "laya" and any(row["review"] for row in rows):
-        status = "review-required"
-    return rows, status
+        status = "inconclusive"
+    return rows, "inconclusive" if status == "review-required" else status
 
 def score(record):
     rubric = record.get("graded_rubric") or []
@@ -91,7 +103,7 @@ def score(record):
     debug = round(20 * fraction(record.get("debug_results") or []), 2)
     return {"quality": quality, "improvement": improvement, "build": build, "debug": debug,
             "total": round(quality + improvement + build + debug, 2), "rubric": rubric,
-            "laya": record.get("laya_status", "pending")}
+            "laya": "inconclusive" if record.get("laya_status") == "review-required" else record.get("laya_status", "pending")}
 
 def tokens(record):
     return sum(turn["usage"]["input"] + turn["usage"]["output"] for turn in record["turns"])
@@ -108,8 +120,11 @@ def token_metrics(record):
             "debug_prompts": sum(turn_stage(turn) == "debug" for turn in turns)}
 
 def review_counts(record):
+    if record.get("decision"):
+        return dict(pending_reviews=0, escalations=0, phone_review=False)
     incidents = [e for e in record["events"] if e.get("incident_kind")]
-    pending = [e for e in incidents if not e.get("reviews")]
+    pending = [e for e in incidents if not e.get("reviews") and
+               (e.get("counted") or e["incident_kind"] in {"clipboard", "phone_visible", "multiple_faces", "material_visible"})]
     return dict(pending_reviews=len(pending),
                 escalations=sum(bool(e.get("reviews")) and e["reviews"][-1]["decision"] == "escalated" for e in incidents),
                 phone_review=any(e["incident_kind"] == "phone_visible" for e in pending))
@@ -117,8 +132,11 @@ def review_counts(record):
 
 def review_required(record):
     reviews = review_counts(record)
-    return bool(reviews["pending_reviews"] or reviews["escalations"] or record.get("rubric_job")
-                or any(row["review"] for row in record.get("graded_rubric", [])))
+    return not record.get("decision") and bool(reviews["pending_reviews"] or reviews["escalations"])
+
+
+def excluded(record):
+    return record.get("decision", {}).get("action") in ("reject", "retest")
 
 
 def export(records):
@@ -129,12 +147,12 @@ def export(records):
                    "Full-history total (est.)", "Input avoided (est.)", "Cached input (included)", "Debug prompts",
                    "Grading status", "Completion reason", "Ended (UTC)", "Build revision", "Debug revision",
                    "Integrity flags", "Window exits", "Disqualification reason",
-                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review", "Rubric checks pending", "Review status", "Confirmed score /100"])
+                   "Assessment type", "Group", "Round", "Attempt ID", "Pending reviews", "Escalations", "Pending phone review", "Uncertain model checks", "Review status", "Confirmed score /100", "Decision", "Staff reason", "Replacement invitation", "Original attempt"])
     usage = workbook.create_sheet("Token analytics")
     usage.append(["Candidate", "Request", "Model", "Input", "Output", "Cached input", "Full history estimate", "Compact estimate", "Estimated saved", "Source",
                   "Phase", "Estimator", "Reasoning (included in output)", "Attempt ID"])
     evidence = workbook.create_sheet("Rubric evidence")
-    evidence.append(["Candidate", "Criterion", "Points", "Maximum", "Reason", "Prompt excerpt", "Source", "Review needed", "Confidence", "Original points", "Original evaluator",
+    evidence.append(["Candidate", "Criterion", "Points", "Maximum", "Reason", "Prompt excerpt", "Source", "Uncertain model check", "Confidence", "Original points", "Original evaluator",
                      "Phase", "Prompt ID", "Public case", "Run ID", "Revision ID", "Laya suggestion", "Review reason", "Attempt ID"])
     reporting_label = {"individual": "Individual assessment", "cohort": "Training cohort",
                        "placement": "Placement drive", "practice": "Practice", "synthetic": "Synthetic"}
@@ -153,7 +171,8 @@ def export(records):
         points = ([None] * 5 if status == "Disqualified" else [result[k] for k in ("quality", "improvement", "build", "debug", "total")])
         proctor = record.get("proctor") or {}
         reviews = review_counts(record)
-        confirmed = status == "Graded" and not review_required(record)
+        confirmed = status == "Graded" and not review_required(record) and not excluded(record)
+        decision = record.get("decision", {})
         scores.append([record["candidate"], record["challenge"]["title"], record["stage"], *points,
                        metrics["total"], record["challenge"]["budget"], record["synthetic"], result["laya"],
                        metrics["estimated_full_history_total"], metrics["estimated_saved"], metrics["cache_hits"], metrics["debug_prompts"],
@@ -163,8 +182,9 @@ def export(records):
                        reporting_label.get(report.get("source")), report.get("group_name"), report.get("round_name"),
                        record["id"], reviews["pending_reviews"], reviews["escalations"], reviews["phone_review"],
                        sum(row["review"] for row in result["rubric"]),
-                       "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
-                       result["total"] if confirmed else None])
+                       decision["action"].title() if excluded(record) else "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
+                       result["total"] if confirmed else None, decision.get("action"), decision.get("reason"),
+                       decision.get("replacement"), record.get("retest_of")])
         for turn in record["turns"]:
             totals, context = turn["usage"], turn["context"]
             usage.append([record["candidate"], turn["id"], turn["model"], totals["input"], totals["output"], totals["cached"],

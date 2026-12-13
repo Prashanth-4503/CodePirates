@@ -407,7 +407,7 @@ export function TrainingCohorts({
                           </small>
                         </td>
                         <td>
-                          {scores.length}/{detail.rounds.length}
+                          {scores.length}/{person.results.filter(result => !["retest", "rejected"].includes(result.status)).length}
                         </td>
                         <td>
                           {latest === undefined

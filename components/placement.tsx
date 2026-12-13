@@ -75,6 +75,7 @@ function Status({ value }: { value: string }) {
           setup: "System check",
           started: "In progress",
           complete: "Complete",
+          rejected: "Rejected", retest: "Retest issued",
           expired: "Expired",
           disqualified: "Disqualified",
         } as Record<string, string>
@@ -807,7 +808,7 @@ function DriveOverview({
   const [status, setStatus] = useState("");
   const [preparing, setPreparing] = useState(false);
   const [report, setReport] = useState<{
-    runner: string; database: string; cases: number; seconds: number; seats: number;
+    model: string; runner: string; database: string; cases: number; seconds: number; seats: number;
     provider: boolean; email: string; latest_start: number;
   }>();
   async function rehearse() {
@@ -923,9 +924,9 @@ function DriveOverview({
             <ErrorBox error={checkError} />
             {report && <div role="status">
               <p><strong>{report.cases} cases verified</strong> · {report.runner} · {report.database} · {report.seconds}s</p>
-              <p>AI key {report.provider ? "configured" : "missing"} · Email {report.email} · {report.seats} invited</p>
+              <p>{report.model} · {report.provider ? "Access verified" : "No AI key"} · Email {report.email} · {report.seats} invited</p>
               <p>Start by <strong>{date(report.latest_start)}</strong> for the full time allowance.
-                Verify AI and email quotas separately. This check uses no AI calls or email.</p>
+                A synchronized first prompt needs {report.seats} requests in one minute. Verify your Groq token limits and email allowance separately. This check sends no prompts or email.</p>
             </div>}
           </section>}
           <section className="dash-card">
@@ -944,6 +945,7 @@ function DriveOverview({
                   <option value="">All candidates</option>
                   <option value="invited">Invited</option><option value="setup">System check</option>
                   <option value="started">In progress</option><option value="complete">Complete</option>
+                  <option value="retest">Retest issued</option><option value="rejected">Rejected</option>
                   <option value="expired">Expired</option><option value="disqualified">Disqualified</option>
                 </select>
               </label>

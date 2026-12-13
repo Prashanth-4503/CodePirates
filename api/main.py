@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
+from . import provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
 from .race_updates import RaceUpdates
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
@@ -65,6 +65,10 @@ def summary(record, evaluator=True):
             "evaluation_error": (record.get("last_submission") or {}).get("error") if record["stage"] in ("complete", "expired") else None}
     if record.get("proctor"):
         result["proctor"] = proctoring.status(record)
+    if record.get("decision"):
+        result["decision"] = record["decision"] if evaluator else {"action": record["decision"]["action"]}
+    if evaluator and record.get("retest_of"):
+        result["retest_of"] = record["retest_of"]
     result["review_required"] = grading.review_required(record)
     if not evaluator and record["stage"] in ("build", "debug"):
         result["score"] = grading.score({**record, "debug_results": [],
@@ -90,7 +94,7 @@ def view(record, evaluator=False):
               "published_runs": runs, "session_revision": record.get("_revision", 0),
               "events": sorted(record["events"] + store.integrity_events(record["id"]), key=lambda item: item["at"]),
               "busy": bool(active_operation(record)), "server_now": time.time(),
-              "can_use_ai": bool(os.getenv("GROQ_API_KEY")), "model": intelligence.MODEL,
+              "can_use_ai": bool(record.get("workspace_key") or os.getenv("GROQ_API_KEY")), "model": record.get("ai_model", intelligence.MODEL),
               "checkpoints": {name: record.get(name + "_revision") for name in ("build", "debug")},
               "build_counts": counts(record["build_results"] if expose_results or record["stage"] == "debug" else []),
               "debug_counts": counts(record["debug_results"] if expose_results else [])}
@@ -282,6 +286,7 @@ async def lifespan(app):
 
 app = FastAPI(title="ProofLoop Assessment API", lifespan=lifespan)
 app.include_router(accounts.router)
+app.include_router(provider_settings.router)
 app.include_router(google_login.router)
 app.include_router(drives.router)
 app.include_router(operations.router)
@@ -347,6 +352,9 @@ def event_readiness(drive_id: str, request: Request):
     import json
     pool = json.loads(encoded)
     started = time.monotonic()
+    model, api_key = provider_settings.resolve(user["workspace_id"])
+    if api_key:
+        provider_settings.verify(model, api_key)
     # Only verify frozen copies, never live drafts or candidate submissions.
     cases = 0
     for task in pool.values():
@@ -354,7 +362,7 @@ def event_readiness(drive_id: str, request: Request):
         cases += result["build_passed"] + result["debug_case_count"]
     return {"runner": runner.backend(), "cases": cases, "seconds": round(time.monotonic() - started, 1),
             "database": "PostgreSQL" if store.DATABASE_URL else "SQLite",
-            "provider": bool(os.getenv("GROQ_API_KEY")), "email": notifications.mail_mode(),
+            "provider": bool(api_key), "model": model, "email": notifications.mail_mode(),
             "seats": seats, "latest_start": closes - max(task["minutes"] for task in pool.values()) * 60}
 
 
@@ -368,7 +376,7 @@ def admin_index(request: Request, key: AdminKey = None):
 def admin_generate(payload: ChallengeBrief, request: Request):
     user = accounts.require(request, admin=True)
     accounts.limit(request, "challenge-generation:" + user["id"], 8)
-    return generate_challenge(payload)
+    return generate_challenge(payload, *provider_settings.resolve(user["workspace_id"]))
 
 
 @app.post("/v1/admin/challenges/validate")
@@ -586,9 +594,11 @@ def _prompt(key, payload, request, access, groq_key):
     quote = intelligence.budget_quote(record, comparison, grading.tokens(record))
     if not quote["can_send"]:
         raise HTTPException(409, "The remaining budget is too small for this request. Try a shorter prompt.")
+    api_key = provider_settings.for_attempt(record) or groq_key
+    model = record.get("ai_model", intelligence.MODEL)
     lock(record, "prompt", request)
     try:
-        message, code, usage = intelligence.generate(messages, os.getenv("GROQ_API_KEY") or groq_key, quote["completion_cap"])
+        message, code, usage = intelligence.generate(messages, api_key, quote["completion_cap"], model)
     except intelligence.AIError as error:
         clear(record)
         raise HTTPException(error.status, str(error), headers=error.headers) from error
@@ -600,7 +610,7 @@ def _prompt(key, payload, request, access, groq_key):
     if usage["input"] + usage["output"] > quote["remaining"]:
         message, code = "Actual provider usage reached the token budget. The proposal could not be applied.", ""
     turn = {"id": identifier(), "request_id": payload.request_id, "at": time.time(), "prompt": payload.prompt,
-            "message": message, "code": code, "model": intelligence.MODEL, "usage": usage, "context": comparison,
+            "message": message, "code": code, "model": model, "usage": usage, "context": comparison,
             "evidence": evidence, "revision_id": record["revisions"][-1]["id"], "stage": record["stage"]}
     def finish(current):
         current["turns"].append(turn)
@@ -697,7 +707,9 @@ def grade_submission(record, final, automatic=False):
         defer = (bool(record["turns"]) and not record["synthetic"] and
                  os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") != "0" and bool(queued_submission(record)))
         rubric, record["laya_status"] = grading.rubric_score(record, use_laya=not defer)
-        if defer:
+        if defer and not any(row["points"] * 2 == row["maximum"] for row in rubric):
+            record["laya_status"] = "automatic"
+        elif defer:
             record.update(laya_status="queued", rubric_job={"until": time.time(), "attempts": 0})
         record["graded_rubric"] = [adjudicated.get(row["id"], row) for row in rubric]
         record["graded_turn_count"] = len(record["turns"])
@@ -729,8 +741,12 @@ def corroborate(record):
         if status == "unavailable" and job["attempts"] < 3:
             current["rubric_job"]["until"] = time.time() + 30 * job["attempts"]
         else:
-            overrides = {r["id"]: r for r in current["graded_rubric"] if r["source"] == "Evaluator"}
-            current["graded_rubric"] = [overrides.get(row["id"], row) for row in rows]
+            checks = {r["id"]: r for r in rows}
+            for published in current["graded_rubric"]:
+                check = checks.get(published["id"])
+                if check and published["source"] != "Evaluator" and published["points"] == check["points"]:
+                    for field in ("source", "review", "confidence", "laya_suggested_points", "review_reason"):
+                        published[field] = check[field]
             current["laya_status"] = status
             del current["rubric_job"]
             event(current, "Prompt rubric checked", source=status)
@@ -740,6 +756,9 @@ def corroborate(record):
 
 def process_due_assessments(kind):
     keys = store.due_assessments(kind, time.time(), limit=1 if kind in ("submission", "rubric") else 128)
+    # Optional model checks must yield CPU to synchronized submissions.
+    if kind == "rubric" and keys and store.due_assessments("submission", time.time(), limit=1):
+        return 0
     for key in keys:
         try:
             record = store.get("sessions", key)
@@ -1019,35 +1038,49 @@ def note(session_id: str, payload: Notes, request: Request, key: AdminKey = None
     save(record)
     return {"saved": True}
 
-class AcceptRubric(BaseModel):
+class AttemptDecision(BaseModel):
     version: int = Field(ge=0)
     reason: str = Field(min_length=5, max_length=500)
+    action: Literal["clear", "reject", "retest"]
 
 
-@app.put("/v1/evaluation/{session_id}/confirm-rubric")
-def confirm_rubric(session_id: str, payload: AcceptRubric, request: Request):
+@app.put("/v1/evaluation/{session_id}/decision")
+def decide_attempt(session_id: str, payload: AttemptDecision, request: Request):
     user = accounts.require(request)
     record = review_record(request, None, session_id)
-    if (record["_revision"] != payload.version or active_operation(record) or
-            record.get("rubric_job") or record["stage"] not in ("complete", "expired") or
-            (record.get("last_submission") or {}).get("state") == "failed"):
-        raise HTTPException(409, "The assessment is still processing or has changed. Reopen the scorecard.")
-    pending = [row for row in record.get("graded_rubric", []) if row["review"]]
-    if not pending or len(payload.reason.strip()) < 5:
-        raise HTTPException(422, "Review the flagged criteria and provide a reason.")
-    for row in pending:
-        row["original"] = {key: row[key] for key in ("points", "source", "reason")}
-        row.update(review=False, source="Evaluator")
-    event(record, "Prompt rubric confirmed", reason=payload.reason.strip(), reviewer=user["name"],
-          criteria=[r["id"] for r in pending])
-    save(record)
+    if (record["_revision"] != payload.version or active_operation(record) or queued_submission(record)
+            or record["stage"] not in ("complete", "expired", "disqualified") or record.get("decision")
+            or (record.get("last_submission") or {}).get("state") == "failed"):
+        raise HTTPException(409, "Attempt changed, already decided or still processing. Reopen the scorecard.")
+    incidents = [e for e in record["events"] if e.get("incident_kind")]
+    if not incidents and record["stage"] != "disqualified":
+        raise HTTPException(422, "This attempt has no integrity signals.")
+    if payload.action == "clear" and record["stage"] == "disqualified":
+        raise HTTPException(422, "An interrupted attempt cannot be scored. Offer a retest instead.")
+    if len(payload.reason.strip()) < 5:
+        raise HTTPException(422, "Provide a specific reason.")
+    now = int(time.time())
+    decision = dict(action=payload.action, reason=payload.reason.strip(), by=user["id"], name=user["name"], at=now)
+    if payload.action == "retest":
+        decision["replacement"] = identifier()
+    record["decision"] = decision
+    event(record, "Attempt decision", action=payload.action, reviewer=user["name"], reason=decision["reason"])
+    with store.db() as connection:
+        import json
+        data = json.dumps({k: v for k, v in record.items() if k != "_revision"})
+        if not connection.execute(store.sql("UPDATE sessions SET data=?, revision=revision+1 WHERE id=? AND revision=?"),
+                                  (data, session_id, payload.version)).rowcount:
+            raise HTTPException(409, "This attempt changed. Reopen the scorecard.")
+        if payload.action == "retest":
+            drives.reinvite(connection, record, user, now)
+    record["_revision"] += 1
     return view(record, evaluator=True)
 
 
 @app.put("/v1/evaluation/{session_id}/rubric/{criterion_id}")
 def adjust_rubric(session_id: str, criterion_id: str, payload: Adjustment, request: Request, key: AdminKey = None):
     record = review_record(request, key, session_id)
-    if active_operation(record) or record["stage"] not in ("complete", "expired"):
+    if record.get("decision") or active_operation(record) or record["stage"] not in ("complete", "expired"):
         raise HTTPException(409, "Wait until the assessment has ended.")
     row = next((item for item in record.get("graded_rubric", []) if item["id"] == criterion_id), None)
     if not row:
@@ -1086,7 +1119,7 @@ def review_signal(session_id: str, incident_id: str, payload: IncidentReview, re
     target = next((row for row in record["events"] if row.get("incident_id") == incident_id and row.get("incident_kind")), None)
     if not target:
         raise HTTPException(404, "Incident not found.")
-    if active_operation(record) or payload.version != len(target.get("reviews", [])):
+    if record.get("decision") or active_operation(record) or payload.version != len(target.get("reviews", [])):
         raise HTTPException(409, "The assessment changed. Refresh the review and retry.")
     if len(payload.reason.strip()) < 8:
         raise HTTPException(422, "Include your reason for this decision.")

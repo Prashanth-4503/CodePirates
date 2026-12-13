@@ -19,7 +19,7 @@ import { attemptPath } from "../lib/workspace-routes";
 
 type Attempt = Pick<
   Session,
-  "id" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason" | "review_required"
+  "id" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason" | "review_required" | "decision"
 > & { training_round?: string };
 type TrainingRound = {
   code: string;
@@ -246,10 +246,10 @@ export function CandidateHome() {
                       </small>
                     </td>
                     <td>
-                      <Pill>{attempt.finalizing ? "Grading" : attempt.evaluation_error ? "Needs review" : stageName(attempt.stage)}</Pill>
+                      <Pill>{attempt.decision?.action === "reject" ? "Rejected" : attempt.decision?.action === "retest" ? "Retest issued" : attempt.finalizing ? "Grading" : attempt.evaluation_error ? "Needs review" : stageName(attempt.stage)}</Pill>
                     </td>
                     <td>
-                      {!attempt.finalizing && !attempt.evaluation_error &&
+                      {(!attempt.decision || attempt.decision.action === "clear") && !attempt.finalizing && !attempt.evaluation_error &&
                       (attempt.stage === "complete" || attempt.completion_reason === "time_limit")
                         ? format(attempt.score.total) + " / 100" + (attempt.review_required ? " · Provisional" : "")
                         : "—"}

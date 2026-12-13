@@ -1799,3 +1799,11 @@
   color: #5e5271;
   font-size: 12px;
 }
+
+.model-form { border: 0; padding: 0; margin: 20px 0 0; display: grid; gap: 20px; min-width: 0; }
+.model-form label { display: grid; gap: 8px; font-size: 14px; font-weight: 600; }
+.model-form select, .model-form input { width: 100%; min-width: 0; padding: 12px; border-radius: 10px; border: 1px solid #dad8d3; background: white; font: inherit; }
+.model-form div { display: flex; flex-wrap: wrap; gap: 10px; }
+.model-form small, .model-info p, .model-info small { font-size: 14px; color: #605f59; line-height: 1.55; }
+.model-info hr { border: 0; border-top: 1px solid #e6e5df; margin: 22px 0; }
+.model-form [role=status] { color: #23684c; font-size: 14px; }

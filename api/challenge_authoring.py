@@ -84,8 +84,8 @@ Provide six to eight unique tests. Each test has name, args (an array of positio
 Regression is only the body of a postprocess(result) function, without the function declaration. Introduce one focused wrong result for a public debug case and preserve ordinary results. Use the output type defined by the brief. Debug tests include at least one public failing case and a public or hidden ordinary case. Think through the examples before replying."""
 
 
-def generate_challenge(brief):
-    key = os.getenv("GROQ_API_KEY")
+def generate_challenge(brief, model=None, key=None):
+    key = key or os.getenv("GROQ_API_KEY")
     if not key:
         raise HTTPException(503, "AI drafting is unavailable. You can duplicate an existing challenge and edit its cases.")
     messages = [
@@ -93,7 +93,7 @@ def generate_challenge(brief):
         {"role": "user", "content": json.dumps(brief.model_dump(exclude={"minutes", "budget"}), ensure_ascii=False)},
     ]
     try:
-        raw, _ = intelligence.groq_json(messages, key, 5000)
+        raw, _ = intelligence.groq_json(messages, key, 5000, model)
     except intelligence.AIError as error:
         message = ("AI drafting timed out. Your brief is still here." if error.status == 504 else str(error))
         raise HTTPException(error.status, message, headers=error.headers) from error

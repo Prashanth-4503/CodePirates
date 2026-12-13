@@ -262,6 +262,65 @@ class IdentityAndMailTests(unittest.TestCase):
             self.assertEqual(len(delivered[0].headers["idempotency-key"]), len("proofloop/") + 64)
             self.assertEqual(self.jobs()[0][4], "sent")
 
+    def test_workspace_keys_are_encrypted_isolated_and_pinned(self):
+        owner, outsider, learner = [self.client() for _ in range(3)]
+        self.register_admin(owner, self.owner_email)
+        self.register_admin(outsider, "other@example.test")
+        self.signup(learner, "student@example.test")
+        route = "/v1/admin/models"
+        self.assertEqual(learner.get(route).status_code, 403)
+        key = "gsk_" + secrets.token_hex(24)
+        model = "openai/gpt-oss-20b"
+        body = dict(action="save", revision=0, model=model, key=key)
+        from api import provider_settings
+        with patch.dict(os.environ, PROOFLOOP_AI_KEY_SECRET=secrets.token_hex(32)), patch.object(provider_settings, "verify") as verify:
+            self.assertEqual(learner.put(route, json=body).status_code, 403)
+            response = owner.put(route, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertNotIn(key, response.text)
+            verify.assert_called_once_with(model, key)
+            self.assertEqual(outsider.get(route).json()["suffix"], "")
+            self.assertEqual(owner.put(route, json=body).status_code, 409)
+            with store.db() as connection:
+                workspace, encrypted = connection.execute("SELECT workspace_id, encrypted FROM workspace_ai WHERE encrypted <> ''").fetchone()
+            self.assertNotIn(key, encrypted)
+            self.assertEqual(provider_settings.resolve(workspace), (model, key))
+            self.assertEqual(owner.put(route, json=dict(action="reset", revision=1)).status_code, 200)
+            self.assertEqual(owner.get(route).json()["suffix"], "")
+
+    def test_flagged_attempt_decision_is_scoped_atomic_and_final(self):
+        owner, outsider, learner = [self.client() for _ in range(3)]
+        self.register_admin(owner, self.owner_email)
+        self.register_admin(outsider, "elsewhere@example.test")
+        for action in ("retest", "reject", "clear"):
+            invitation = owner.post("/v1/assessments", json=dict(
+                name="Learner", email=action+"@example.test", challenge_id="retry-scheduler")).json()
+            code = owner.get("/v1/drives/"+invitation["id"]).json()["roster"][0]["code"]
+            result = learner.post("/v1/check-in/begin", json={"code":code}).json()
+            sid = result["session"]["id"]
+            path = "/v1/evaluation/" + sid
+            record = store.get("sessions", sid)
+            record.update(stage="complete", ended_at=time.time())
+            record["events"].append(dict(type="Phone", incident_kind="phone_visible", at=time.time()))
+            store.save_session(record)
+            detail = owner.get(path).json()
+            self.assertTrue(detail["review_required"])
+            body = dict(action=action, reason="Private evidence checked", version=detail["session_revision"])
+            self.assertEqual(outsider.put(path+"/decision", json=body).status_code, 404)
+            response = owner.put(path+"/decision", json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertFalse(response.json()["review_required"])
+            self.assertEqual(owner.put(path+"/decision", json=body).status_code, 409)
+            from api.main import view
+            self.assertNotIn(body["reason"], json.dumps(view(store.get("sessions", sid))))
+            if action == "retest":
+                fresh = response.json()["decision"]["replacement"]
+                seat = owner.get("/v1/drives/"+fresh).json()["roster"][0]
+                self.assertNotEqual(seat["code"], code)
+                new = learner.post("/v1/check-in/begin", json={"code":seat["code"]}).json()["session"]
+                self.assertNotEqual(new["id"], sid)
+                self.assertEqual(len(owner.get("/v1/evaluation", params={"drive_id":invitation["id"]}).json()), 2)
+
     def test_phone_incident_alert_is_scoped_deduplicated_and_rechecks_staff(self):
         owner, evaluator, revoked, candidate, outsider = [self.client() for _ in range(5)]
         self.register_admin(owner, self.owner_email)

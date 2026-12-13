@@ -219,8 +219,14 @@ def initialize():
             code TEXT PRIMARY KEY REFERENCES drive_invites(code), member_id TEXT NOT NULL REFERENCES training_members(id)
         )""")
         connection.execute("CREATE INDEX IF NOT EXISTS training_invite_member ON training_invites (member_id)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS workspace_ai (
+            workspace_id TEXT PRIMARY KEY, model TEXT NOT NULL, encrypted TEXT NOT NULL,
+            suffix TEXT NOT NULL, revision INTEGER NOT NULL, updated BIGINT NOT NULL)""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS retests (
+            drive_id TEXT PRIMARY KEY REFERENCES drives(id), original TEXT UNIQUE NOT NULL,
+            parent_drive TEXT NOT NULL REFERENCES drives(id))""")
         if DATABASE_URL:
-            for table in ("operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
+            for table in ("workspace_ai", "retests", "operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
                           "training_members", "training_rounds", "training_invites", "circuit_settings"):
                 connection.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         if supabase_scheduler:
@@ -252,7 +258,7 @@ def import_legacy_sqlite(destination):
     tables = (
         "challenges", "sessions", "race_rooms", "workspaces", "demo_workspaces", "users",
         "account_profiles", "account_sessions", "team_invitations", "staff_grants", "staff_invitations", "request_limits",
-        "workspace_challenges", "drives", "individual_assessments", "drive_invites",
+        "workspace_challenges", "drives", "individual_assessments", "drive_invites", "workspace_ai", "retests",
         "session_workspaces", "candidate_attempts", "google_identities", "google_flows",
         "password_resets", "email_outbox", "client_workspaces", "operator_audit",
         "training_cohorts", "training_members", "training_rounds", "training_invites", "circuit_settings",
@@ -358,7 +364,8 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None):
     query = """
         SELECT s.data, s.revision, d.id, d.name, a.drive_id, c.id, c.name
         FROM sessions s LEFT JOIN session_workspaces scope ON scope.session_id = s.id
-        LEFT JOIN drives d ON d.id = scope.drive_id AND d.workspace_id = scope.workspace_id
+        LEFT JOIN retests rt ON rt.drive_id = scope.drive_id
+        LEFT JOIN drives d ON d.id = COALESCE(rt.parent_drive, scope.drive_id) AND d.workspace_id = scope.workspace_id
         LEFT JOIN individual_assessments a ON a.drive_id = d.id
         LEFT JOIN training_rounds t ON t.drive_id = d.id
         LEFT JOIN training_cohorts c ON c.id = t.cohort_id AND c.workspace_id = scope.workspace_id
@@ -370,7 +377,8 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None):
         query += "scope.workspace_id = ?"
         params.append(workspace_id)
     if drive_id:
-        query += " AND scope.drive_id = ?"
+        query += " AND (scope.drive_id = ? OR d.id = ?)"
+        params.append(drive_id)
         params.append(drive_id)
     if group_id:
         query += " AND c.id = ?" if source == "cohort" else " AND d.id = ?"

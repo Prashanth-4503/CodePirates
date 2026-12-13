@@ -8,6 +8,7 @@ export const workspaceTabs = {
     "scorecards",
     "drives",
     "team",
+    "models",
     "profile",
   ],
   evaluator: ["scorecards", "training", "profile"],

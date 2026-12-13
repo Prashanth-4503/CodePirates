@@ -767,6 +767,8 @@ export function Workspace({
       {session.stage === "disqualified" || session.completion_reason === "not_started" ? (
         <div className="completion" role="status">
           <h2>{session.stage === "disqualified" ? "Assessment disqualified" : "Assessment did not start"}</h2>
+          {session.decision?.action === "retest" && <p>Retest issued. Use your new invitation to begin.</p>}
+          {session.decision?.action === "reject" && <p>Attempt rejected. Contact your organizer with questions.</p>}
           <p>{session.proctor?.reason || "The check-in window closed before the system check was completed."}</p>
         </div>
       ) : !active && (
@@ -776,7 +778,9 @@ export function Workspace({
               ? session.completion_reason === "time_limit" ? "Submitted at the time limit" : "Time is up"
               : "Assessment submitted"}
           </h2>
-          {session.evaluation_error ? (
+          {session.decision?.action === "reject" ? <p>Attempt rejected. Contact your organizer with questions.</p> :
+            session.decision?.action === "retest" ? <p>Retest issued. Use your new invitation to begin.</p> :
+            session.evaluation_error ? (
             <p role="status">{session.evaluation_error}</p>
           ) : (
             <p>{session.review_required ? "Provisional score · review pending" : "Final score"} <strong>{format(session.score.total)} / 100</strong></p>

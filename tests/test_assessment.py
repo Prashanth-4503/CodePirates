@@ -229,9 +229,20 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(len(record["revisions"]), 1)
         self.assertFalse(record["debug_results"])
 
+    def test_laya_only_checks_partial_credit_and_cannot_inflate_scores(self):
+        record = {"challenge": TEMPLATES[0], "events": [], "turns": [
+            {"stage": "build", "prompt": "Return the delay because the contest needs knowledge."}]}
+        suggestion = {"contract": dict(level=2, confidence=0.99, review=False)}
+        with patch.object(grading, "laya_scores", return_value=(suggestion, "laya")) as model:
+            rows, status = grading.rubric_score(record)
+        self.assertEqual([row["id"] for row in model.call_args.args[0]["rubric"]], ["contract"])
+        self.assertEqual(sum(r["points"] for r in rows), 5)
+        self.assertEqual(status, "inconclusive")
+        self.assertFalse(grading.review_required(dict(record, graded_rubric=rows, rubric_job={"attempts": 1})))
+
     def test_deferred_prompt_review_preserves_deadline_and_human_scores(self):
         key = self.sid.rsplit("/", 1)[-1]
-        self.apply_ai(TEMPLATES[0]["reference"])
+        self.apply_ai(TEMPLATES[0]["reference"], "Return zero for negative delays and preserve the remaining delay.")
         record = store.get("sessions", key)
         record["deadline"] = time.time() - 1
         store.save_session(record)
@@ -254,7 +265,7 @@ class AssessmentTests(unittest.TestCase):
             checked = store.get("sessions", key)
             self.assertEqual(checked["graded_rubric"][0]["source"], "Evaluator")
             self.assertEqual(checked["graded_rubric"][0]["points"], 10)
-            self.assertTrue(grading.review_required(checked))
+            self.assertFalse(grading.review_required(checked))
             self.assertNotIn("rubric_job", checked)
 
     def test_deadline_uses_the_applied_revision_with_no_candidate_poll(self):
@@ -497,12 +508,16 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(reviewer["token_metrics"]["cache_hits"], 10)
         edited = client.put("/v1/evaluation/" + complete["id"] + "/rubric/contract", headers=auth,
                             json={"level": 1, "reason": "The evaluator observed partial evidence."}).json()
-        self.assertEqual(edited["score"]["total"], 65)
+        # The initial prompt names negative delays without specifying a concrete example result.
+        self.assertEqual({r["id"]: r["points"] for r in complete["score"]["rubric"]},
+                         dict(contract=0, constraints=0, examples=5, verification=0, evidence=5, focus=5))
+        self.assertEqual(complete["score"]["total"], 65)
+        self.assertEqual(edited["score"]["total"], 70)
         self.assertEqual(edited["score"]["rubric"][0]["original"]["points"], 0)
         response = client.get("/v1/evaluation/export.xlsx", headers=auth)
         workbook = load_workbook(io.BytesIO(response.content))
         self.assertEqual(workbook.sheetnames, ["Scorecards", "Token analytics", "Rubric evidence"])
-        self.assertEqual(workbook["Scorecards"]["H2"].value, 65)
+        self.assertEqual(workbook["Scorecards"]["H2"].value, 70)
         self.assertEqual(workbook["Token analytics"]["K4"].value, "debug")
         self.assertEqual(workbook["Rubric evidence"]["N6"].value, "Due now")
 

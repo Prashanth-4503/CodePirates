@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   CalendarDays,
+  Cpu,
   ChartNoAxesColumn,
   CircleUserRound,
   CodeXml,
@@ -67,6 +68,8 @@ const TrainingCohorts = dynamic(
   { loading },
 );
 
+const ModelSettings = dynamic(() => import("./model-settings").then(m => m.ModelSettings), { loading });
+
 const navigation = [
   { id: "assessments", label: "Assessments", icon: ListChecks },
   { id: "candidate", label: "My assessments", icon: CodeXml },
@@ -74,6 +77,7 @@ const navigation = [
   { id: "scorecards", label: "Scorecards", icon: ChartNoAxesColumn },
   { id: "training", label: "Training cohorts", icon: GraduationCap },
   { id: "drives", label: "Placement drives", icon: CalendarDays },
+  { id: "models", label: "AI settings", icon: Cpu },
   { id: "team", label: "Team access", icon: UsersRound },
   { id: "profile", label: "Profile", icon: CircleUserRound },
 ] as const;
@@ -209,6 +213,7 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
               onReview={reviewCampaign}
             />
           )}
+          {administrator && tab === "models" && <ModelSettings />}
           {administrator && tab === "challenges" && <ChallengeAdmin />}
           {tab === "scorecards" && allowedTabs.includes("scorecards") && (
             <>

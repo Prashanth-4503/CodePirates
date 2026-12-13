@@ -89,8 +89,12 @@ function reportSource(record: Summary): ReportSource {
   return record.report?.source ?? (record.synthetic ? "synthetic" : "practice");
 }
 
+function exclusion(r: Summary) {
+  return r.decision?.action === "reject" ? "Rejected" : r.decision?.action === "retest" ? "Retest issued" : "";
+}
+
 function hasFinalScore(record: Summary) {
-  return !record.review_required && !record.finalizing && !record.evaluation_error &&
+  return !exclusion(record) && !record.review_required && !record.finalizing && !record.evaluation_error &&
     (record.stage === "complete" || record.completion_reason === "time_limit");
 }
 
@@ -170,8 +174,8 @@ export function Evaluate({
     [r.candidate, r.id, r.challenge.title].some(v => v.toLowerCase().includes(search.trim().toLowerCase())) &&
     (!reviewFilter || (reviewFilter === "pending" ? r.pending_reviews :
       reviewFilter === "phone" ? r.phone_review : reviewFilter === "failed" ? r.evaluation_error :
-      reviewFilter === "grading" ? r.finalizing || r.score.laya === "queued" :
-      reviewFilter === "rubric" ? r.score.laya !== "queued" && r.score.rubric.some(row => row.review) :
+      reviewFilter === "grading" ? r.finalizing :
+      reviewFilter === "reject" || reviewFilter === "retest" ? r.decision?.action === reviewFilter :
       reviewFilter === "confirmed" ? hasFinalScore(r) : r.escalations)));
   const complete = selected.filter(hasFinalScore);
   const average = complete.length
@@ -270,17 +274,19 @@ export function Evaluate({
       setError((failure as Error).message);
     }
   }
-  async function confirmRubric(reason: string) {
+  async function decide(action: string, reason: string) {
     if (!detail || accepting) return;
+    if (!window.confirm(action === "retest" ? "Close this attempt and issue a new seven-day invitation? This decision is final." :
+      action === "reject" ? "Reject this attempt and exclude its score? This decision is final." : "Clear all concerns and release this score? This decision is final.")) return;
     setAccepting(true);
     setError("");
     try {
-      const updated = await request<ReviewedSession>("/evaluation/" + detail.id + "/confirm-rubric", {
-        method: "PUT", data: { reason, version: detail.session_revision },
+      const updated = await request<ReviewedSession>("/evaluation/" + detail.id + "/decision", {
+        method: "PUT", data: { action, reason, version: detail.session_revision },
       });
       setDetail(current => current?.id === updated.id ? updated : current);
       setRecords(rows => rows.map(r => r.id === updated.id ?
-        { ...r, score: updated.score, review_required: updated.review_required } : r));
+        { ...r, decision: updated.decision, score: updated.score, pending_reviews: 0, phone_review: false, escalations: 0, review_required: updated.review_required } : r));
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -358,6 +364,33 @@ export function Evaluate({
               <p>Check the evidence in the timeline before deciding. Browser detections can be wrong. Media expires {detail.proctor.retention_days} days after capture.</p>
             </section>
           )}
+          {detail.retest_of && <p>Retest of attempt <code>{detail.retest_of}</code></p>}
+          {detail.decision ? <section className="integrity-report" role="status">
+            <h2>{exclusion(detail) || "Concerns cleared"}</h2>
+            <p>{detail.decision.name} · {detail.decision.at && time(detail.decision.at)}</p>
+            <p>{detail.decision.reason}</p>
+            {detail.decision.replacement && <p>New invitation created for seven days. Check delivery or share the new code from the invitation roster.</p>}
+          </section> : !workspace && !detail.finalizing && !detail.evaluation_error &&
+            ["complete","expired","disqualified"].includes(detail.stage) &&
+            (detail.stage === "disqualified" || detail.events.some(e => e.incident_id && !e.setup_photo)) &&
+            <section className="integrity-report">
+              <h2>Resolve this attempt</h2>
+              <p>A flag alone does not establish misconduct. Retesting and rejection exclude this score from confirmed results. The original record stays available.</p>
+              <form className="signal-review" key={detail.id} onSubmit={e => {
+                e.preventDefault();
+                const data = new FormData(e.currentTarget);
+                void decide(String(data.get("action")), String(data.get("reason")));
+              }}>
+                <label>Outcome<select name="action" required defaultValue="">
+                  <option value="" disabled>Choose an outcome</option>
+                  {detail.stage !== "disqualified" && <option value="clear">Clear concerns and release score</option>}
+                  <option value="retest">Issue retest · 7 days</option>
+                  <option value="reject">Reject this attempt</option>
+                </select></label>
+                <label>Reason for staff records<textarea required name="reason" minLength={5} maxLength={500} /></label>
+                <button disabled={accepting} className="btn secondary small">Confirm outcome</button>
+              </form>
+            </section>}
           {detail.finalizing ? (
             <p className="phase-banner" role="status">Evaluating the saved revision. The scorecard will update when grading finishes.</p>
           ) : detail.evaluation_error ? (
@@ -370,7 +403,7 @@ export function Evaluate({
           ) : null}
           <div className="review-score">
             <div>
-              <span>{detail.stage === "disqualified" ? "Disqualified" : hasFinalScore(detail) ? "Final score" : "Provisional score"}</span>
+              <span>{exclusion(detail) || (detail.stage === "disqualified" ? "Disqualified" : hasFinalScore(detail) ? "Final score" : "Provisional score")}</span>
               <strong>
                 {detail.stage === "disqualified" ? "—" : <>{format(detail.score.total)} <small>/ 100</small></>}
               </strong>
@@ -397,15 +430,15 @@ export function Evaluate({
           <div className="review-grid">
             <section className="panel review-panel">
               <h2>Rubric evidence</h2>
-              <p>{detail.score.laya === "queued" ? "Saved. Laya is checking the prompt evidence in the background." :
-                detail.score.laya === "unavailable" ? "Model check unavailable. Review the rubric against the prompts." :
-                "Evaluation source · " + detail.score.laya}</p>
+              <p>Automatic rubric · {detail.score.laya === "queued" ? "Laya is checking partial credit in the background." :
+                detail.score.laya === "unavailable" ? "Laya unavailable. Rubric points stand." :
+                detail.score.rubric.filter(row => row.source === "Laya").length + " criteria corroborated by Laya."}</p>
               {detail.score.rubric.map((row) => (
                 <div className="rubric-row" key={row.id}>
                   <div>
                     <strong>{row.label}</strong>
                     <Pill tone={row.review ? "amber" : "green"}>
-                      {row.review ? "Review suggested" : row.source}
+                      {row.review ? "Rubric used" : row.source}
                     </Pill>
                   </div>
                   <span>
@@ -430,7 +463,7 @@ export function Evaluate({
                       {row.maximum}. {row.review_reason}
                     </small>
                   )}
-                  {(detail.stage === "complete" ||
+                  {!detail.decision && (detail.stage === "complete" ||
                     detail.stage === "expired") && (
                     <button
                       className="plain-link rubric-adjust"
@@ -446,18 +479,6 @@ export function Evaluate({
                   )}
                 </div>
               ))}
-              {!workspace && !detail.finalizing && !detail.evaluation_error && detail.score.laya !== "queued" &&
-                detail.score.rubric.some(row => row.review) &&
-                <form className="signal-review" onSubmit={e => {
-                  e.preventDefault();
-                  void confirmRubric(String(new FormData(e.currentTarget).get("reason")));
-                }}>
-                  <strong>Confirm remaining rubric scores</strong>
-                  <p>Check each suggested score against the prompts above. Integrity decisions stay separate.</p>
-                  <textarea name="reason" required minLength={5} maxLength={500} aria-label="Rubric confirmation reason"
-                    placeholder="Why do these scores match the evidence?" />
-                  <button className="btn secondary small" disabled={accepting}>Confirm reviewed scores</button>
-                </form>}
               <label>
                 Evaluator notes
                 <textarea
@@ -506,7 +527,7 @@ export function Evaluate({
                     {event.incident_id && !event.setup_photo && !workspace && (
                       <div className="event-body">
                         {event.reviews?.map((review,i) => <p key={i}><strong>{review.name} · {review.decision}</strong> · {time(review.at)}<br />{review.reason}</p>)}
-                        <form className="signal-review" key={event.reviews?.length ?? 0} onSubmit={e => {
+                        {!detail.decision && <form className="signal-review" key={event.reviews?.length ?? 0} onSubmit={e => {
                           e.preventDefault();
                           const form = new FormData(e.currentTarget);
                           void reviewIncident(event.incident_id!, event.reviews?.length ?? 0, String(form.get("decision")), String(form.get("reason")));
@@ -518,7 +539,7 @@ export function Evaluate({
                           <label>Evidence and reason<textarea name="reason" minLength={8} maxLength={500} required /></label>
                           <small>Visible to your review team. This leaves the original score and flag count intact.</small>
                           <button type="submit" className="btn secondary small">Record review</button>
-                        </form>
+                        </form>}
                       </div>
                     )}
                     {revision && (
@@ -651,7 +672,7 @@ export function Evaluate({
                   <select value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
                     <option value="">All attempts</option><option value="pending">Integrity signals</option>
                     <option value="grading">Grading in progress</option><option value="failed">Grading failed</option>
-                    <option value="rubric">Rubric review</option><option value="confirmed">Confirmed</option>
+                    <option value="retest">Retest issued</option><option value="reject">Rejected</option><option value="confirmed">Confirmed</option>
                     <option value="phone">Possible phone</option><option value="escalated">Escalated</option>
                   </select>
                 </label>
@@ -680,6 +701,7 @@ export function Evaluate({
                           >
                             {r.candidate}
                           </button>
+                          {r.retest_of && <Pill>Retest</Pill>}
                           {r.synthetic && <Pill>Synthetic</Pill>}
                           {!!r.escalations && <Pill tone="amber">{r.escalations} escalated</Pill>}
                           {!!r.pending_reviews && <Pill tone="amber">{r.pending_reviews} to review</Pill>}
@@ -688,13 +710,12 @@ export function Evaluate({
                           {r.report?.round_name && <small>{r.report.round_name}</small>}
                         </td>
                         <td>
-                          <Pill tone={r.stage === "complete" ? "green" : ""}>
-                            {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : r.score.laya === "queued"
-                              ? "Checking prompts" : hasFinalScore(r) ? "Confirmed" : r.review_required ? "Review pending" : stageName(r.stage)}
+                          <Pill tone={hasFinalScore(r) ? "green" : ""}>
+                            {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : exclusion(r) || (hasFinalScore(r) ? "Confirmed" : r.review_required ? "Integrity pending" : stageName(r.stage))}
                           </Pill>
                         </td>
                         <td>
-                          {r.stage === "disqualified" || r.evaluation_error || r.finalizing || r.stage === "setup" ? "—" :
+                          {exclusion(r) || r.stage === "disqualified" || r.evaluation_error || r.finalizing || r.stage === "setup" ? "—" :
                             <><strong>{format(r.score.total)}</strong> / 100{!hasFinalScore(r) && <small>Provisional</small>}</>}
                         </td>
                         <td>

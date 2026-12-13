@@ -132,7 +132,7 @@ def overview(workspace_id, cohort_id):
         """), (cohort_id, workspace_id)):
             status = drives.status_for(data)
             completed = json.loads(data) if status == "complete" else None
-            score = grading.score(completed)["total"] if completed else None
+            score = grading.score(completed)["total"] if completed and not grading.review_required(completed) else None
             usage = grading.tokens(completed) if completed else None
             day = rounds[drive_id]
             if status == "invited" and day["status"] == "closed":

@@ -145,6 +145,9 @@ def status_for(data):
     if not data:
         return "invited"
     record = json.loads(data)
+    action = record.get("decision", {}).get("action")
+    if action in ("reject", "retest"):
+        return "rejected" if action == "reject" else "retest"
     if record["stage"] in ("complete", "expired", "disqualified"):
         return record["stage"]
     if record["stage"] == "setup" and record["deadline"] > time.time():
@@ -498,6 +501,12 @@ def redeem(payload, request, response, initialize):
         if not existing:
             challenge = json.loads(challenges)[challenge_id]
             record = initialize(challenge, json.loads(candidate)["name"])
+            from . import provider_settings
+            model, encrypted, *_ = provider_settings.read(connection, workspace_id)
+            record.update(ai_workspace=workspace_id, ai_model=model, workspace_key=bool(encrypted))
+            previous = connection.execute(store.sql("SELECT original FROM retests WHERE drive_id=?"), (drive_id,)).fetchone()
+            if previous:
+                record["retest_of"] = previous[0]
             record["deadline"] = min(record["deadline"], closes)
             if record.get("proctor"):
                 record["proctor"]["window_closes"] = closes
@@ -533,3 +542,36 @@ def redeem(payload, request, response, initialize):
     if record.get("checkin_device") and record["checkin_device"] != device:
         raise HTTPException(403, "This invitation has already been claimed. Resume in the original browser or contact your organizer.")
     return {**record, "_revision": saved[1]}
+
+
+def reinvite(connection, record, user, start):
+    workspace = user["workspace_id"]
+    row = connection.execute(store.sql("""
+        SELECT i.candidate, COALESCE(rt.parent_drive, d.id), t.member_id, c.id, c.name
+        FROM drive_invites i JOIN drives d ON d.id=i.drive_id
+        LEFT JOIN retests rt ON rt.drive_id=d.id
+        LEFT JOIN training_invites t ON t.code=i.code
+        LEFT JOIN training_rounds r ON r.drive_id=d.id
+        LEFT JOIN training_cohorts c ON c.id=r.cohort_id AND c.workspace_id=d.workspace_id
+        WHERE i.session_id=? AND d.workspace_id=?
+    """), (record["id"], workspace)).fetchone()
+    if not row:
+        raise HTTPException(409, "The original invitation could not be located.")
+    raw, parent, member, cohort, group = row
+    candidate = json.loads(raw)
+    challenge = record["challenge"]
+    drive_id = record["decision"]["replacement"]
+    title = "Retest · " + challenge["title"]
+    end = start + 7 * 86400
+    connection.execute(store.sql("INSERT INTO drives (id, workspace_id, name, opens, closes, challenges) VALUES (?, ?, ?, ?, ?, ?)"),
+                       (drive_id, workspace, title, start, end, json.dumps({challenge["id"]: challenge})))
+    connection.execute(store.sql("INSERT INTO retests (drive_id, original, parent_drive) VALUES (?, ?, ?)"),
+                       (drive_id, record["id"], parent))
+    code = add_invite(connection, drive_id, candidate, challenge["id"])
+    if member:
+        connection.execute(store.sql("INSERT INTO training_rounds (drive_id, cohort_id) VALUES (?, ?)"), (drive_id, cohort))
+        connection.execute(store.sql("INSERT INTO training_invites (code, member_id) VALUES (?, ?)"), (code, member))
+    else:
+        connection.execute(store.sql("INSERT INTO individual_assessments (drive_id) VALUES (?)"), (drive_id,))
+    if not user["demo"]:
+        notifications.schedule_invitation(connection, code, candidate, title, start, end, individual=not member, cohort=group)
