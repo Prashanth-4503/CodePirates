@@ -34,3 +34,9 @@ Both 100-client runs finished with 90 scores of 100 and 10 scores of 92.5. Each 
 In the rerun with revision-bound public requests, public test latency including retry waits was 18.45 s median, 35.37 s p95 and 36.59 s maximum. The client harness retried 18 public requests on HTTP 503. The first run had 108 retries. The simultaneous build and debug submissions were accepted within 1.16 s and 0.67 s respectively in the rerun. The last observed completed build and debug grading batches took 97.93 s and 71.97 s including polling. Machine contention varied between runs, so the timings do not isolate the effect of retries.
 
 The synchronized bursts are too slow to recommend this two-CPU allocation for a high-stakes event. Provision additional isolated runner capacity or stagger groups. Measure with real provider quotas and actual browsers before promising a response time.
+
+## Follow-up with clean Python snapshots
+
+On the same two-CPU allocation, 100 synchronized clients submitted distinct Python source (a per-client comment prevents identical submissions). Public requests returned 100 successful responses with no retries. Median latency was 2.47 s, p95 was 4.14 s and the maximum was 4.30 s. Build and debug submission acknowledgements took at most 1.13 s and 1.06 s. All build grades were visible within 12.55 s and debug grades within 12.25 s including polling. Candidate totals again matched all evaluator and workbook rows, including the ten deliberately incomplete repairs.
+
+This measures the local HTTP, PostgreSQL, Redis and WASI path with a fixture replacing the model provider. It does not measure production network latency, camera processing, live provider quotas or JavaScript performance. Repeat the run for a different challenge mix or deployment size.

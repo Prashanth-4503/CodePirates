@@ -2,7 +2,7 @@ import json
 import logging
 import os
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from .catalog import TEMPLATES
@@ -13,7 +13,7 @@ DATABASE_STARTUP = []
 _pool = None
 
 
-def startup():
+def startup(*, pooled=False):
     global DATABASE_URL
     migrating = bool(DATABASE_URL and os.getenv("PROOFLOOP_IMPORT_SQLITE") == "1" and SQLITE_PATH.exists())
     marker = SQLITE_PATH.with_suffix(".postgres-active")
@@ -21,7 +21,14 @@ def startup():
         raise RuntimeError("Keep DATABASE_URL configured after importing the existing workspace data.")
     alternatives = os.getenv("PROOFLOOP_DATABASE_FALLBACKS", "").splitlines()
     if not DATABASE_URL or (not migrating and not alternatives):
-        initialize()
+        if pooled:
+            open_pool()
+        try:
+            initialize()
+        except BaseException:
+            if pooled:
+                close_pool()
+            raise
         return
 
     from psycopg import OperationalError
@@ -32,8 +39,9 @@ def startup():
     for candidate in (DATABASE_URL, *filter(None, alternatives)):
         DATABASE_URL = candidate
         try:
-            with db() as connection:
-                connection.execute("SELECT 1")
+            # Reuse the connection selected for the probe to run the migrations.
+            import psycopg
+            probe = psycopg.connect(candidate, connect_timeout=5, prepare_threshold=None)
         except OperationalError as error:
             message = str(error).casefold()
             reason = ("authentication" if any(term in message for term in ("authentication", "tenant", "password failed"))
@@ -41,7 +49,10 @@ def startup():
             DATABASE_STARTUP.append({"host": urlsplit(candidate).hostname, "result": reason})
             last_error = error
             continue
-        initialize()
+        with probe:
+            initialize(probe)
+        if pooled:
+            open_pool()
         if migrating:
             marker.touch()
         DATABASE_STARTUP.append({"host": urlsplit(candidate).hostname, "result": "connected"})
@@ -104,9 +115,13 @@ def db():
 def sql(query):
     return query.replace("?", "%s") if DATABASE_URL else query
 
-def initialize():
+def initialize(probe=None):
     supabase_scheduler = DATABASE_URL and os.getenv("PROOFLOOP_SUPABASE_SCHEDULER") == "1"
-    with db() as connection:
+    # Pipeline DDL on one connection under the same transaction advisory lock.
+    # Result-dependent reads (import and backfill markers) synchronize the pipeline.
+    with (nullcontext(probe) if probe is not None else db()) as connection, (
+        connection.pipeline() if DATABASE_URL else nullcontext()
+    ):
         if DATABASE_URL:
             connection.execute("SELECT pg_advisory_xact_lock(368604941)")
         connection.execute("CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
@@ -235,6 +250,7 @@ def initialize():
                           "training_members", "training_rounds", "training_invites", "circuit_settings"):
                 connection.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         if supabase_scheduler:
+            connection.execute("GRANT SELECT (opens) ON drives TO postgres")
             connection.execute("GRANT SELECT (status, available_at, claim_until) ON email_outbox TO postgres")
         import_legacy_sqlite(connection)
         if connection.execute("""

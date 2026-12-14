@@ -23,6 +23,7 @@ def reply(url, **kw):
         return httpx.Response(429, headers={"Retry-After": "1.2"})
     last = kw["json"]["messages"][-1]["content"]
     code = runner.ADAPTER if "Repair" in last else TEMPLATES[0]["reference"]
+    code += f"\n# distinct proposal {n}\n"
     if "negative control" in last:
         code = "def postprocess(result):\n    return result or None\n"
     return httpx.Response(

@@ -37,3 +37,24 @@ SELECT cron.schedule(
   WHERE expires_at <= extract(epoch FROM now());
   $job$
 );
+
+-- Use an aggregate time predicate only. No IDs, names or invitation codes
+-- leave the database. Warm ahead of placement setup and again before entry.
+SELECT cron.schedule(
+  'proofloop-event-warmup',
+  '* * * * *',
+  $job$
+  SELECT net.http_get(
+    url := rtrim(origin.decrypted_secret, '/') || '/api/health',
+    timeout_milliseconds := 90000
+  )
+  FROM vault.decrypted_secrets AS origin
+  WHERE origin.name = 'proofloop_app_origin'
+    AND EXISTS (
+      SELECT 1 FROM proofloop.drives d
+      WHERE d.opens >= extract(epoch FROM date_trunc('minute', now()))::bigint + 120
+        AND d.opens < extract(epoch FROM date_trunc('minute', now()))::bigint + 1080
+        AND (d.opens / 60 - floor(extract(epoch FROM now()) / 60)) IN (2, 17)
+    );
+  $job$
+);

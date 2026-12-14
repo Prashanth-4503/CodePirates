@@ -244,3 +244,9 @@ Each API process admits up to 12 Redis operations. Excess requests bypass Redis 
 Operations → Assessment services shows the current API process and database-wide submission and rubric queue counts. Laya starts on demand. A failed prediction stops the worker and pauses restarts for 5 to 60 seconds. Background evidence jobs get three attempts and yield to submissions. With assessment workers enabled, the published score is available independently of these checks. A persistent backlog warrants checking checkpoint availability, memory pressure and worker logs. Redis bypass increases database and runner load, so rehearse peak traffic with caching disabled as well.
 
 Use `GET /health` on the API to check the cache state. Run integration tests with REDIS_URL set to a disposable Redis instance.
+
+### Assessment start and runner readiness
+
+The API starts warming the isolated workers during startup. Check the ready and snapshot counts against the total in `/api/health` → `runner_warm` before a large event. Each Python case runs in a new WebAssembly instance with fresh host resources and its own memory and compute limits. The pinned Python runtime can restore a clean interpreter initialized before candidate code. Output is unbuffered and the instance is discarded after the harness returns, without running Python shutdown hooks. No submission or score is cached by this optimization. Unknown runtime digests or failed snapshot self-tests use the ordinary runner. Set `PROOFLOOP_WASI_SNAPSHOT=0` and restart to disable snapshots.
+
+On Supabase, the event warmup job in `scripts/supabase-notifications.sql` requests the health endpoint about 17 and 2 minutes before scheduled placement drives. It uses the existing application origin in Vault and only checks opening times. No request is sent outside these windows. Unscheduled sessions can still experience a cold start. See [rehearsal results](docs/rehearsal/README.md) for the measured load and limitations.

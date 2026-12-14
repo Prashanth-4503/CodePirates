@@ -132,6 +132,13 @@ def wasi_run(program, language):
         raise RunnerError("The isolated grader restarted. Retry this revision.") from error
 
 
+def warm_status():
+    if not os.getenv("PROOFLOOP_WASI_DIR"):
+        return None
+    from . import wasi_pool
+    return wasi_pool.status()
+
+
 def backend():
     if os.getenv("PROOFLOOP_WASI_DIR"):
         return "WASI"

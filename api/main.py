@@ -282,8 +282,10 @@ class Adjustment(BaseModel):
 
 @contextlib.asynccontextmanager
 async def lifespan(app):
-    await asyncio.to_thread(store.startup)
-    await asyncio.to_thread(store.open_pool)
+    await asyncio.to_thread(store.startup, pooled=True)
+    if os.getenv("PROOFLOOP_WASI_DIR"):
+        from . import wasi_pool
+        wasi_pool.prewarm()
     app.state.race_updates = RaceUpdates()
     race_relay = asyncio.create_task(app.state.race_updates.relay(store.DATABASE_URL))
     mail_worker = asyncio.create_task(notifications.worker()) if notifications.mail_mode() != "disabled" else None
@@ -335,7 +337,7 @@ def readiness():
 def health():
     runner_name = runner.backend()
     return {"status": "ok", "model": intelligence.MODEL, "provider_configured": bool(os.getenv("GROQ_API_KEY")),
-            "cache": cache.status(), "runner": runner_name, "release": os.getenv("PROOFLOOP_RELEASE"),
+            "cache": cache.status(), "runner": runner_name, "runner_warm": runner.warm_status(), "release": os.getenv("PROOFLOOP_RELEASE"),
             "database": "postgres" if store.DATABASE_URL else "sqlite"}
 
 
