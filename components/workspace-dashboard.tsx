@@ -130,7 +130,7 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
   }
 
   return (
-    <div className="dashboard">
+    <div className={user.role === "candidate" ? "dashboard" : "dashboard staff-dashboard"}>
       <aside className="dash-sidebar">
         <Logo />
         <div className="dash-organization">
@@ -195,17 +195,19 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
             {user.workspace} <span aria-hidden="true">/</span>{" "}
             <b>{navigation.find((item) => item.id === tab)?.label}</b>
           </span>
-          <Link href="/join">
-            Candidate check-in <ArrowUpRight size={14} />
-          </Link>
+          {user.role === "candidate" ? (
+            <Link href="/join">Candidate check-in <ArrowUpRight size={14} /></Link>
+          ) : <Link href={workspacePath(tab === "scorecards" ? "assessments" : "scorecards")}>
+            {tab === "scorecards" ? "Assessment schedule" : "Review attempts"} <ArrowUpRight size={14} />
+          </Link>}
         </header>
         <main className="dashboard-main">
           <ErrorBox error={error} />
           {user.role === "candidate" && tab === "candidate" && (
             <CandidateHome />
           )}
-          {administrator && tab === "assessments" && (
-            <AssessmentInvitations onReview={reviewCampaign} />
+          {allowedTabs.includes("assessments") && tab === "assessments" && (
+            <AssessmentInvitations administrator={administrator} onReview={reviewCampaign} />
           )}
           {administrator && tab === "drives" && (
             <PlacementDrives

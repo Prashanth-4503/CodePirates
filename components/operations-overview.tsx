@@ -1,4 +1,4 @@
-import { Activity, Building2, CheckCircle2, Clock3, Database, Mail, UsersRound } from "lucide-react";
+import { ArrowRight, TriangleAlert, Activity, Building2, CheckCircle2, Clock3, Database, Mail, UsersRound } from "lucide-react";
 import { useState } from "react";
 
 export type Client = {
@@ -55,8 +55,7 @@ function totals(dashboard: Dashboard) {
   );
 }
 
-function AssessmentChart({ days }: { days: AssessmentDay[] }) {
-  const [range, setRange] = useState(14);
+function AssessmentChart({ days, range, setRange }: { days: AssessmentDay[]; range: number; setRange: (days: number) => void }) {
   const visible = days.slice(-range);
   const maximum = Math.max(1, ...visible.map((day) => day.started));
   const step = Math.max(1, Math.ceil(maximum / 4));
@@ -120,7 +119,8 @@ function AssessmentChart({ days }: { days: AssessmentDay[] }) {
   );
 }
 
-export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: Dashboard; openWorkspaces: () => void }) {
+export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: Dashboard; openWorkspaces: (status?: ReturnType<typeof clientStatus>) => void }) {
+  const [range, setRange] = useState(14);
   const counts = totals(dashboard);
   const active = dashboard.clients.filter((client) => client.has_admin).length;
   const invited = dashboard.clients.filter((client) => !client.has_admin && client.invite_expires).length;
@@ -128,19 +128,39 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
     { label: "Active", value: active, tone: "active" },
     { label: "Invitation pending", value: invited, tone: "invited" },
     { label: "Needs invitation", value: dashboard.clients.length - active - invited, tone: "waiting" },
-  ];
-  const assessmentCounts = dashboard.assessments.reduce(
+  ] as const;
+  const missing = dashboard.clients.length - active - invited;
+  const redisDown = dashboard.services?.redis === "bypassed";
+  const layaDown = dashboard.services?.laya === "recovering" || dashboard.services?.laya === "stopped";
+  const mailIssue = dashboard.mail.failed > 0 || dashboard.mail_mode !== "live";
+  const assessmentCounts = dashboard.assessments.slice(-range).reduce(
     (sum, day) => ({ started: sum.started + day.started, completed: sum.completed + day.completed }),
     { started: 0, completed: 0 },
   );
   const metrics = [
     { label: "Client workspaces", value: dashboard.clients.length, detail: `${number.format(active)} with administrators`, icon: Building2 },
     { label: "User accounts", value: counts.accounts, detail: `${number.format(counts.google)} linked to Google`, icon: UsersRound },
-    { label: "Assessments started", value: assessmentCounts.started, detail: "Last 14 days", icon: Activity },
-    { label: "Assessments completed", value: assessmentCounts.completed, detail: "Of starts in the last 14 days", icon: CheckCircle2 },
+    { label: "Assessments started", value: assessmentCounts.started, detail: `Last ${range} days`, icon: Activity },
+    { label: "Assessments completed", value: assessmentCounts.completed, detail: assessmentCounts.started ? `${Math.round(assessmentCounts.completed * 100 / assessmentCounts.started)}% of starts · ${range} days` : "No starts in this period", icon: CheckCircle2 },
   ];
   return (
     <div className="ops-overview">
+      {(missing > 0 || mailIssue || redisDown || layaDown) && (
+        <section className="ops-attention" aria-labelledby="ops-attention-title">
+          <h2 id="ops-attention-title"><TriangleAlert aria-hidden="true" size={17}/> Needs attention</h2>
+          <div>
+            {missing > 0 && <button type="button" onClick={() => openWorkspaces("Needs invitation")}>
+              {missing} {missing === 1 ? "workspace needs" : "workspaces need"} an admin invite <ArrowRight size={14} />
+            </button>}
+            {mailIssue && <button type="button" onClick={() => document.getElementById("ops-mail-title")?.focus()}>
+              {dashboard.mail.failed ? `${dashboard.mail.failed} failed ${dashboard.mail.failed === 1 ? "email" : "emails"} in 24h` : dashboard.mail_mode === "test" ? "Email in test mode" : "Email disabled"} <ArrowRight size={14} />
+            </button>}
+            {(redisDown || layaDown) && <button type="button" onClick={() => document.getElementById("ops-service-title")?.focus()}>
+              {[redisDown && "Redis bypassed", layaDown && "Laya delayed"].filter(Boolean).join(" · ")} <ArrowRight size={14} />
+            </button>}
+          </div>
+        </section>
+      )}
       <div className="ops-kpis" aria-label="Platform totals">
         {metrics.map(({ label, value, detail, icon: Icon }) => (
           <article className="ops-card ops-kpi" key={label}>
@@ -149,26 +169,8 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
           </article>
         ))}
       </div>
-      {dashboard.services && <section className="ops-card" aria-labelledby="ops-service-title">
-        <div className="ops-card-heading">
-          <div><h2 id="ops-service-title">Assessment services</h2>
-            <p>Service state on this API instance · Outstanding jobs across all workers</p></div>
-          <Database size={18} aria-hidden="true" />
-        </div>
-        <dl className="ops-services">
-          <div><dt>Redis cache</dt><dd data-alert={dashboard.services.redis === "bypassed"}>
-            {{ready: "Connected", off: "Off", bypassed: "Bypassed"}[dashboard.services.redis]}</dd></div>
-          <div><dt>Laya worker</dt><dd data-alert={["stopped", "recovering"].includes(dashboard.services.laya)}>
-            {{ready: "Ready", idle: "On demand", starting: "Starting", stopped: "Restart on demand", recovering: "Retry pending"}[dashboard.services.laya]}</dd></div>
-          <div><dt>Submissions</dt><dd>{number.format(dashboard.services.submissions)}</dd></div>
-          <div><dt>Evidence checks</dt><dd>{number.format(dashboard.services.rubric_jobs)}</dd></div>
-        </dl>
-        {dashboard.services.redis === "bypassed" && <p className="ops-meta">Repeated requests may take longer. The API will retry Redis automatically.</p>}
-        {["stopped", "recovering"].includes(dashboard.services.laya) &&
-          <p className="ops-meta">Laya checks are delayed. Automatic scoring continues.</p>}
-      </section>}
       <div className="ops-overview-grid">
-        <AssessmentChart days={dashboard.assessments} />
+        <AssessmentChart days={dashboard.assessments} range={range} setRange={setRange} />
         <section className="ops-card ops-breakdown" aria-labelledby="ops-client-status">
           <div className="ops-card-heading">
             <div><h2 id="ops-client-status">Workspace onboarding</h2><p>First administrator invitation</p></div>
@@ -180,12 +182,30 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
           )}
           <dl className="ops-stat-list">
             {workspaceStatus.map(({ label, value, tone }) => (
-              <div key={label}><dt><span className={`ops-dot ${tone}`} aria-hidden="true" />{label}</dt><dd>{number.format(value)}</dd></div>
+              <div key={label}><dt><span className={`ops-dot ${tone}`} aria-hidden="true" /><button type="button" onClick={() => openWorkspaces(label)}>{label} <ArrowRight size={13} /></button></dt><dd>{number.format(value)}</dd></div>
             ))}
           </dl>
-          <button className="table-link" type="button" onClick={openWorkspaces}>Manage workspaces&nbsp; →</button>
+          <button className="table-link" type="button" onClick={() => openWorkspaces()}>Manage workspaces&nbsp; →</button>
         </section>
       </div>
+      {dashboard.services && <section className="ops-card" aria-labelledby="ops-service-title">
+        <div className="ops-card-heading">
+          <div><h2 tabIndex={-1} id="ops-service-title">Assessment services</h2>
+            <p>Current API instance · Outstanding jobs across all workers</p></div>
+          <span className="ops-meta"><Database size={14} aria-hidden="true" /> {dashboard.database === "postgres" ? "PostgreSQL" : "SQLite"}</span>
+        </div>
+        <dl className="ops-services">
+          <div><dt>Redis cache</dt><dd data-alert={dashboard.services.redis === "bypassed"}>
+            {{ready: "Connected", off: "Off", bypassed: "Bypassed"}[dashboard.services.redis]}</dd></div>
+          <div><dt>Laya worker</dt><dd data-alert={["stopped", "recovering"].includes(dashboard.services.laya)}>
+            {{ready: "Ready", idle: "On demand", starting: "Starting", stopped: "Restart on demand", recovering: "Retry pending"}[dashboard.services.laya]}</dd></div>
+          <div><dt>Pending submissions</dt><dd>{number.format(dashboard.services.submissions)}</dd></div>
+          <div><dt>Pending evidence checks</dt><dd>{number.format(dashboard.services.rubric_jobs)}</dd></div>
+        </dl>
+        {dashboard.services.redis === "bypassed" && <p className="ops-meta">Repeated requests may take longer. The API will retry Redis automatically.</p>}
+        {["stopped", "recovering"].includes(dashboard.services.laya) &&
+          <p className="ops-meta">Laya checks are delayed. Automatic scoring continues.</p>}
+      </section>}
       <div className="ops-overview-grid">
         <section className="ops-card" aria-labelledby="ops-audit-title">
           <div className="ops-card-heading">
@@ -205,7 +225,7 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
         </section>
         <section className="ops-card ops-breakdown" aria-labelledby="ops-mail-title">
           <div className="ops-card-heading">
-            <div><h2 id="ops-mail-title">Email delivery</h2><p>Provider {dashboard.mail_mode === "live" ? "configured" : dashboard.mail_mode === "test" ? "in test mode" : "disabled"}</p></div>
+            <div><h2 tabIndex={-1} id="ops-mail-title">Email delivery</h2><p>Provider {dashboard.mail_mode === "live" ? "configured" : dashboard.mail_mode === "test" ? "in test mode" : "disabled"}</p></div>
             <Mail size={18} aria-hidden="true" />
           </div>
           <dl className="ops-stat-list">
@@ -214,7 +234,7 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
             <div><dt>Failed · 24h</dt><dd>{number.format(dashboard.mail.failed)}</dd></div>
             <div><dt>Skipped · 24h</dt><dd>{number.format(dashboard.mail.skipped)}</dd></div>
           </dl>
-          <p className="ops-database"><Database size={14} aria-hidden="true" /> {dashboard.database === "postgres" ? "PostgreSQL" : "SQLite"}</p>
+          {dashboard.mail.failed > 0 && <p className="ops-meta ops-mail-help">Check provider delivery logs before renewing invitations.</p>}
         </section>
       </div>
     </div>

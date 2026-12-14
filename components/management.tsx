@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
-  Download,
+  Download, Activity, CircleCheck, ListChecks, TriangleAlert, ArrowUpRight,
   FlaskConical,
   GitBranch,
   KeyRound,
@@ -18,11 +18,13 @@ import {
   languageName,
   request,
   requestWhenReady,
+  RequestError,
   stageName,
   time,
 } from "./types";
 import { ErrorBox, Modal, Pill, ScoreTiles } from "./ui";
 import "./assessment-proctor.css";
+import { Pager, QueueTabs, pageSize, stamp } from "./staff-tools";
 
 export function RoleGate({
   role,
@@ -145,16 +147,17 @@ export function Evaluate({
   const [note, setNote] = useState("");
   const [editSaved, setEditSaved] = useState(false);
   const [error, setError] = useState("");
-  const [source, setSource] = useState<ReportSource>(
-    () => initial.some((row) => reportSource(row) === "individual")
-      ? "individual"
-      : initial[0] ? reportSource(initial[0]) : "individual",
-  );
+  const [source, setSource] = useState<ReportSource | "">("");
+  const [index,setIndex] = useState(0);
+  const [loadingId,setLoadingId] = useState("");
+  const [stale,setStale] = useState(false);
+  const scroll = useRef(0);
+  const [order,setOrder] = useState("recent");
   const [groupId, setGroupId] = useState("");
   const [adjustment, setAdjustment] = useState<Evidence>();
   const [level, setLevel] = useState(0);
   const [reason, setReason] = useState("");
-  const sourceRows = driveId ? records : records.filter((row) => reportSource(row) === source);
+  const sourceRows = driveId || !source ? records : records.filter((row) => reportSource(row) === source);
   const scopedGroups = !driveId && (source === "cohort" || source === "placement");
   const groups = new Map<string, string>();
   if (scopedGroups) {
@@ -163,41 +166,60 @@ export function Evaluate({
         groups.set(report.group_id, report.group_name);
     }
   }
-  const group = groups.has(groupId) ? groupId : groups.keys().next().value;
+  const group = groupId;
   const selected = group
     ? sourceRows.filter((row) => row.report?.group_id === group)
     : sourceRows;
   const [reviewFilter, setReviewFilter] = useState("");
   const [search, setSearch] = useState("");
   const [accepting, setAccepting] = useState(false);
+  function filter(value: string) { setIndex(0); setReviewFilter(value); }
+  const live = (r: Summary) => ["setup","build","debug"].includes(r.stage) && !r.finalizing && !r.evaluation_error;
+  const attention = (r: Summary) => !!(r.evaluation_error || (!r.decision && (r.review_required || r.pending_reviews || r.stage === "disqualified")));
   const visible = selected.filter(r =>
-    [r.candidate, r.id, r.challenge.title].some(v => v.toLowerCase().includes(search.trim().toLowerCase())) &&
-    (!reviewFilter || (reviewFilter === "pending" ? r.pending_reviews :
-      reviewFilter === "phone" ? r.phone_review : reviewFilter === "failed" ? r.evaluation_error :
-      reviewFilter === "grading" ? r.finalizing :
+    [r.candidate,r.id,r.challenge.title,r.candidate_email,r.candidate_department,r.candidate_external_id,r.report?.group_name,r.report?.round_name]
+      .some(v => v?.toLowerCase().includes(search.trim().toLowerCase())) &&
+    (!reviewFilter || (reviewFilter === "attention" ? attention(r) : reviewFilter === "live" ? live(r) :
+      reviewFilter === "pending" ? r.pending_reviews : reviewFilter === "phone" ? r.phone_review :
+      reviewFilter === "failed" ? r.evaluation_error : reviewFilter === "grading" ? r.finalizing :
       reviewFilter === "reject" || reviewFilter === "retest" ? r.decision?.action === reviewFilter :
-      reviewFilter === "confirmed" ? hasFinalScore(r) : r.escalations)));
+      reviewFilter === "confirmed" ? hasFinalScore(r) : reviewFilter === "disqualified" ? r.stage === "disqualified" : r.escalations)))
+    .sort((a,b) => order === "name" ? a.candidate.localeCompare(b.candidate) :
+      order === "tokens" ? b.used-a.used : order === "score" ?
+        (hasFinalScore(b) ? b.score.total : -1)-(hasFinalScore(a) ? a.score.total : -1) : b.started-a.started);
+  const page = Math.min(index,Math.max(0,Math.ceil(visible.length/pageSize)-1));
   const complete = selected.filter(hasFinalScore);
-  const average = complete.length
-    ? complete.reduce((sum, r) => sum + r.score.total, 0) / complete.length
-    : 0;
-  const usage = selected.length
-    ? selected.reduce((sum, r) => sum + r.used, 0) / selected.length
-    : 0;
+  const scoped = driveId || (source && (!scopedGroups || group));
+  const current = records.find(row => row.id === detail?.id);
+  const scopeName = driveId ? records[0]?.report?.round_name || records[0]?.report?.group_name || "Selected assessment"
+    : groups.get(group) || (source ? reportSources[source] : "All assessment types");
 
   useEffect(() => {
-    const timer = window.setInterval(
-      () =>
-        request<Summary[]>("/evaluation" + query, { workspace })
-          .then(setRecords)
-          .catch(() => {}),
-      12000,
-    );
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    let timer: number;
+    async function refresh() {
+      try {
+        const next = await request<Summary[]>("/evaluation" + query, {workspace,signal: controller.signal});
+        if (!controller.signal.aborted) { setRecords(next); setStale(false); }
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (failure instanceof RequestError && (failure.status === 401 || failure.status === 403)) {
+          setRecords([]);
+          setDetail(undefined);
+          setAdjustment(undefined);
+          location.reload();
+          return;
+        }
+        setStale(true);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(refresh,12000);
+    }
+    timer = window.setTimeout(refresh,12000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
   }, [workspace, query]);
 
   const openId = detail?.id;
-  const watchReview = detail && (detail.busy || detail.score.laya === "queued" || ["setup", "build", "debug"].includes(detail.stage));
+  const watchReview = detail && (detail.finalizing || detail.busy || detail.score.laya === "queued" || ["setup", "build", "debug"].includes(detail.stage));
   useEffect(() => {
     if (!openId || !watchReview) return;
     const controller = new AbortController();
@@ -227,23 +249,28 @@ export function Evaluate({
   }
 
   async function load(id: string) {
+    if (loadingId) return;
+    setLoadingId(id);
     setError("");
     try {
       const data = await request<ReviewedSession>("/evaluation/" + id, {
         workspace,
       });
+      scroll.current = window.scrollY;
       setDetail(data);
+      window.scrollTo(0,0);
       setNote(data.note || "");
       setEditSaved(false);
     } catch (failure) {
       setError((failure as Error).message);
-    }
+    } finally { setLoadingId(""); }
   }
   async function download() {
     setError("");
     try {
       const params = new URLSearchParams(query);
-      if (!driveId) {
+      if (detail) params.set("attempt_id",detail.id);
+      else if (!driveId && source) {
         params.set("source", source);
         if (group) params.set("group_id", group);
       }
@@ -254,7 +281,7 @@ export function Evaluate({
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = url;
-      link.download = "proofloop-scorecards.xlsx";
+      link.download = detail ? "attempt-" + detail.id + ".xlsx" : "proofloop-scorecards.xlsx";
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (failure) {
@@ -301,6 +328,8 @@ export function Evaluate({
         workspace,
         data: { note },
       });
+      const next = await request<ReviewedSession>("/evaluation/" + detail.id, {workspace});
+      setDetail(previous => previous?.id === next.id && (previous.session_revision || 0) <= (next.session_revision || 0) ? next : previous);
       setEditSaved(true);
     } catch (failure) {
       setError((failure as Error).message);
@@ -327,32 +356,57 @@ export function Evaluate({
   }
   return (
     <>
-      <div className="page-heading headings-row">
+      <div className="dash-heading staff-review-heading">
         <div>
           <h1>{detail ? detail.candidate : "Assessment reviews"}</h1>
           <p>
             {detail
               ? detail.challenge.title + " / " + stageName(detail.stage)
-              : "Compare outcomes, token usage, and the evidence behind each score."}
+              : scopeName + " · " + selected.length + " attempts"}
           </p>
         </div>
         <div className="actions">
           {detail && (
             <button
               className="btn secondary"
-              onClick={() => setDetail(undefined)}
+              onClick={() => {setDetail(undefined);setError("");requestAnimationFrame(()=>window.scrollTo(0,scroll.current));}}
             >
               Back to scorecards
             </button>
           )}
-          <button className="btn primary" onClick={download} disabled={!selected.length}>
-            <Download size={16} /> Export Excel
+          <button className="studio-btn accent" onClick={download} disabled={!detail && !selected.length}>
+            <Download size={16} /> {detail ? "Export attempt" : "Export Excel (" + selected.length + ")"}
           </button>
         </div>
       </div>
       <ErrorBox error={error} />
+      {stale && <p role="status">Refresh interrupted. Showing the last available list and retrying automatically.</p>}
       {detail ? (
         <>
+          <section className="dash-card staff-record">
+            <div className="staff-meta">
+              <div><small>Candidate</small><strong>{detail.candidate_email || current?.candidate_email || detail.candidate}</strong>
+                <small>{[detail.candidate_department || current?.candidate_department, detail.candidate_external_id || current?.candidate_external_id].filter(Boolean).join(" · ")}</small></div>
+              <div><small>{reportSources[reportSource(detail.report ? detail : current || detail)]}</small>
+                <strong>{(detail.report || current?.report)?.group_name || detail.challenge.title}</strong>
+                <small>{(detail.report || current?.report)?.round_name}</small></div>
+              <div><small>Started</small><strong>{stamp(detail.started)}</strong></div>
+              <div><small>{detail.ended_at ? "Ended" : "Deadline"}</small><strong>{stamp(detail.ended_at || detail.deadline)}</strong></div>
+            </div>
+            <details>
+              <summary>Task and code · {detail.turns.length} prompts · {detail.published_runs.length} test runs · {detail.revisions.length} {detail.revisions.length === 1 ? "revision" : "revisions"}</summary>
+              <div className="staff-proof">
+                <p>Attempt ID <code>{detail.id}</code></p>
+                <h3>{detail.challenge.title} · v{detail.challenge.version} · {languageName(detail.challenge.language)}</h3>
+                <p>{detail.challenge.description}</p>
+                <p>{detail.model} · {format(detail.used)} of {format(detail.challenge.budget)} tokens</p>
+                {detail.token_metrics && <p>{format(detail.token_metrics.input)} input · {format(detail.token_metrics.output)} output · {format(detail.token_metrics.cache_hits)} cached input tokens</p>}
+                {detail.code && <><h3>Latest solution</h3><pre>{detail.code}</pre></>}
+                {detail.adapter && <><h3>Debug adapter</h3><pre>{detail.adapter}</pre></>}
+                {detail.revisions.map((rev,i) => <details key={rev.id}><summary>Revision {i+1} · {rev.source} · {stamp(rev.at)}</summary><pre>{[rev.code,rev.adapter].filter(Boolean).join("\n")}</pre></details>)}
+              </div>
+            </details>
+          </section>
           {detail.proctor && (
             <section className="integrity-report">
               <h2>{detail.stage === "disqualified" ? "Assessment disqualified" : "Assessment integrity"}</h2>
@@ -401,15 +455,17 @@ export function Evaluate({
           ) : detail.completion_reason === "time_limit" ? (
             <p className="phase-banner">Automatically submitted at the time limit{detail.ended_at ? " · " + time(detail.ended_at) : ""}.</p>
           ) : null}
-          <div className="review-score">
+          {detail.stage === "setup" || detail.completion_reason === "not_started" ? (
+            <p className="phase-banner">Not scored yet. {detail.stage === "setup" ? "The candidate is completing the system check." : "The candidate did not start the test."}</p>
+          ) : <div className="review-score">
             <div>
               <span>{exclusion(detail) || (detail.stage === "disqualified" ? "Disqualified" : hasFinalScore(detail) ? "Final score" : "Provisional score")}</span>
               <strong>
-                {detail.stage === "disqualified" ? "—" : <>{format(detail.score.total)} <small>/ 100</small></>}
+                {detail.stage === "disqualified" || detail.finalizing || detail.evaluation_error || exclusion(detail) ? "—" : <>{format(detail.score.total)} <small>/ 100</small></>}
               </strong>
             </div>
             <div>
-              <span>AI tokens used</span>
+              <span>AI tokens used · {format(detail.challenge.budget)} available at start</span>
               <strong>{format(detail.used)}</strong>
             </div>
             <div>
@@ -422,17 +478,14 @@ export function Evaluate({
                 <strong>{format(detail.token_metrics.debug_prompts)}</strong>
               </div>
             )}
-            <Pill tone={detail.synthetic || detail.stage === "disqualified" ? "amber" : watchReview ? "green" : ""}>
-              {detail.synthetic ? "Synthetic" : detail.busy ? "Grading" : stageName(detail.stage)}
-            </Pill>
-          </div>
-          {detail.stage !== "disqualified" && <ScoreTiles score={detail.score} />}
+          </div>}
+          {!detail.finalizing && !detail.evaluation_error && !["setup","disqualified"].includes(detail.stage) && detail.completion_reason !== "not_started" && <ScoreTiles score={detail.score} />}
           <div className="review-grid">
             <section className="panel review-panel">
               <h2>Rubric evidence</h2>
-              <p>Automatic rubric v{detail.score.version ?? 1} · {detail.score.laya === "queued" ? "Laya is checking partial credit in the background." :
+              {!detail.score.rubric.length ? <p>No rubric evidence has been recorded yet.</p> : <p>Automatic rubric v{detail.score.version ?? 1} · {detail.score.laya === "queued" ? "Laya is checking partial credit in the background." :
                 detail.score.laya === "unavailable" ? "Laya unavailable. Rubric points stand." :
-                detail.score.rubric.filter(row => row.source === "Laya" || row.model_check === "supported").length + " evidence checks supported by Laya. The rubric sets points."}</p>
+                detail.score.rubric.filter(row => row.source === "Laya" || row.model_check === "supported").length + " evidence checks supported by Laya. The rubric sets points."}</p>}
               {detail.score.rubric.map((row) => (
                 <div className="rubric-row" key={row.id}>
                   <div>
@@ -562,16 +615,22 @@ export function Evaluate({
                             : "Candidate build prompt"}
                         </strong>
                         <p>{turn.prompt}</p>
+                        <strong>AI response · {turn.model}</strong>
                         <p>{turn.message}</p>
-                        <small>
-                          {format(turn.usage.input + turn.usage.output)} tokens
-                          / {format(turn.context.saved)} estimated saved
-                        </small>
+                        {turn.code && <details><summary>Proposed code</summary><pre>{turn.code}</pre></details>}
+                        <p>{format(turn.usage.input)} input · {format(turn.usage.output)} output · {format(turn.usage.cached || 0)} cached input tokens</p>
+                        <small>{turn.context.folded || 0} earlier turns compacted · {format(turn.context.saved)} estimated tokens saved</small>
                       </div>
                     )}
                     {run && (
                       <div className="event-body">
                         {run.counts.passed} / {run.counts.total} tests passed
+                        {run.cases.map(test => <div className="staff-test" key={test.id}>
+                          <strong>{test.passed ? "Passed" : "Failed"} · {test.name}</strong>
+                          <p>Input <code>{json(test.args)}</code></p>
+                          <p>Expected <code>{json(test.expected)}</code></p>
+                          <p>{test.error ? "Error" : "Actual"} <code>{test.error || json(test.actual)}</code></p>
+                        </div>)}
                       </div>
                     )}
                   </details>
@@ -613,134 +672,82 @@ export function Evaluate({
         </>
       ) : (
         <>
-          {!driveId && (
-            <div className="score-report-filters">
-              <label>
-                Assessment type
-                <select value={source} onChange={(event) => {
-                  setSource(event.target.value as ReportSource);
-                  setGroupId("");
-                  setError("");
-                }}>
-                  {Object.entries(reportSources).map(([key, label]) => (
-                    <option key={key} value={key}>{label}</option>
-                  ))}
-                </select>
-              </label>
-              {scopedGroups && groups.size > 0 && (
-                <label>
-                  {source === "cohort" ? "Training cohort" : "Placement drive"}
-                  <select value={group} onChange={(event) => setGroupId(event.target.value)}>
-                    {[...groups].map(([id, name]) => (
-                      <option key={id} value={id}>{name}</option>
-                    ))}
-                  </select>
-                </label>
-              )}
+          <QueueTabs value={reviewFilter} choose={filter} items={[
+            ["","All attempts",selected.length,ListChecks],
+            ["live","In progress",selected.filter(live).length,Activity],
+            ["attention","Needs attention",selected.filter(attention).length,TriangleAlert],
+            ["confirmed","Confirmed",complete.length,CircleCheck],
+          ]}/>
+          <section className="dash-card staff-list">
+            <div className="staff-toolbar">
+              <input type="search" value={search} aria-label="Search attempts" onChange={e=>{setSearch(e.target.value);setIndex(0);}} placeholder="Candidate, email, ID, group or task"/>
+              {!driveId && <select aria-label="Assessment type" value={source} onChange={e=>{setSource(e.target.value as ReportSource|"");setGroupId("");filter("");setSearch("");}}>
+                <option value="">All sources</option>
+                {Object.entries(reportSources).filter(([key]) => records.some(r=>reportSource(r)===key)).map(([key,label])=><option value={key} key={key}>{label}</option>)}
+              </select>}
+              {scopedGroups && <select aria-label="Report group" value={group} onChange={e=>{setGroupId(e.target.value);setIndex(0);}}>
+                <option value="">{source==="placement" ? "All drives" : "All cohorts"}</option>
+                {[...groups].map(([id,name])=><option value={id} key={id}>{name}</option>)}
+              </select>}
+              <select aria-label="Review queue" value={reviewFilter} onChange={e=>filter(e.target.value)}>
+                <option value="">All statuses</option><option value="live">In progress</option><option value="attention">Needs attention</option>
+                <option value="pending">Integrity signals</option><option value="grading">Grading</option><option value="failed">Grading failed</option>
+                <option value="retest">Retest issued</option><option value="reject">Rejected</option><option value="confirmed">Confirmed</option>
+                <option value="phone">Possible phone</option><option value="escalated">Escalated</option><option value="disqualified">Disqualified</option>
+              </select>
+              <select aria-label="Sort attempts" value={order} onChange={e=>{setOrder(e.target.value);setIndex(0);}}>
+                <option value="recent">Newest first</option><option value="name">Name A–Z</option><option value="score">Top confirmed score</option><option value="tokens">Most tokens</option>
+              </select>
             </div>
-          )}
-          <div className="overview-stats">
-            <div>
-              <div>
-                <strong>{selected.length}</strong>
-                <small>Candidate sessions</small>
-              </div>
+            <div className="staff-summary"><span role="status">{loadingId ? "Opening scorecard…" : visible.length+" of "+selected.length+" attempts"}</span>
+              <span>{scoped && complete.length > 0 && <>Confirmed average {format(complete.reduce((sum,r)=>sum+r.score.total,0)/complete.length)} / 100 · </>}Excel includes the full selection before search and status filters.</span>
             </div>
-            <div>
-              <div>
-                <strong>{complete.length ? format(average) : "—"}</strong>
-                <small>Average confirmed score · {complete.length} confirmed</small>
-              </div>
-            </div>
-            <div>
-              <div>
-                <strong>{format(usage)}</strong>
-                <small>Average AI tokens per attempt</small>
-              </div>
-            </div>
-          </div>
-          <section className="panel score-list">
-            <div className="management-head">
-              <div>
-                <h2>Candidate scorecards</h2>
-                <p>Showing {visible.length} of {selected.length}. Statistics and exports include all selected sessions.</p>
-              </div>
-              <div className="score-report-filters">
-                <label>Search
-                  <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Name, attempt ID or task" />
-                </label>
-                <label>Review queue
-                  <select value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
-                    <option value="">All attempts</option><option value="pending">Integrity signals</option>
-                    <option value="grading">Grading in progress</option><option value="failed">Grading failed</option>
-                    <option value="retest">Retest issued</option><option value="reject">Rejected</option><option value="confirmed">Confirmed</option>
-                    <option value="phone">Possible phone</option><option value="escalated">Escalated</option>
-                  </select>
-                </label>
-              </div>
-            </div>
-            {selected.length ? (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Candidate</th>
-                      <th>Status</th>
-                      <th>Score</th>
-                      <th>AI tokens</th>
-                      <th>Estimated saved</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {!visible.length && <tr><td colSpan={5}>No attempts match this review filter.</td></tr>}
-                    {visible.map((r) => (
-                      <tr key={r.id}>
-                        <td>
-                          <button
-                            className="candidate-link"
-                            onClick={() => load(r.id)}
-                          >
-                            {r.candidate}
-                          </button>
-                          {r.retest_of && <Pill>Retest</Pill>}
-                          {r.synthetic && <Pill>Synthetic</Pill>}
-                          {!!r.escalations && <Pill tone="amber">{r.escalations} escalated</Pill>}
-                          {!!r.pending_reviews && <Pill tone="amber">{r.pending_reviews} to review</Pill>}
-                          {r.phone_review && <Pill tone="amber">Phone review</Pill>}
-                          <small>{r.challenge.title}</small>
-                          {r.report?.round_name && <small>{r.report.round_name}</small>}
-                        </td>
-                        <td>
-                          <Pill tone={hasFinalScore(r) ? "green" : ""}>
-                            {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : r.practice ? "Practice" : exclusion(r) || (hasFinalScore(r) ? "Confirmed" : r.review_required ? "Integrity pending" : stageName(r.stage))}
-                          </Pill>
-                        </td>
-                        <td>
-                          {exclusion(r) || r.stage === "disqualified" || r.evaluation_error || r.finalizing || r.stage === "setup" ? "—" :
-                            <><strong>{format(r.score.total)}</strong> / 100{!r.practice && !hasFinalScore(r) && <small>Provisional</small>}</>}
-                        </td>
-                        <td>
-                          <strong>{format(r.used)}</strong>
-                          <small>of {format(r.challenge.budget)}</small>
-                        </td>
-                        <td>{format(r.saved)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="empty">Scorecards appear when someone starts an assessment.</p>
-            )}
+            {visible.length ? <div className="dash-table-wrap">
+              <table className="dash-table staff-table">
+                <thead><tr><th>Candidate</th><th>Assessment</th><th>Status</th><th>Score</th><th>AI usage</th><th>Review</th></tr></thead>
+                <tbody>{visible.slice(page*pageSize,(page+1)*pageSize).map(r => (
+                  <tr key={r.id}>
+                    <td data-label="Candidate"><strong>{r.candidate}</strong><small>{r.candidate_email}</small><small>{stamp(r.started)}</small></td>
+                    <td data-label="Assessment"><strong>{r.challenge.title}</strong>
+                      <small>{reportSources[reportSource(r)]}</small>
+                      {r.report && ["placement","cohort"].includes(r.report.source) && <small>{[r.report.group_name,r.report.round_name].filter(Boolean).join(" · ")}</small>}
+                    </td>
+                    <td data-label="Status">
+                      <Pill tone={hasFinalScore(r) ? "green" : attention(r) ? "amber" : ""}>
+                        {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : r.practice ? "Practice" : exclusion(r) || (hasFinalScore(r) ? "Confirmed" : r.stage === "disqualified" ? "Disqualified" : r.review_required ? "Integrity pending" : stageName(r.stage))}
+                      </Pill>
+                      {!!r.pending_reviews && <small>{r.pending_reviews} to review</small>}
+                      {!!r.escalations && <small>{r.escalations} escalated</small>}
+                      {r.phone_review && <small>Possible phone</small>}
+                      {r.retest_of && <small>Retest</small>}
+                    </td>
+                    <td data-label="Score">{exclusion(r) || r.stage==="disqualified" || r.evaluation_error || r.finalizing || r.stage==="setup" || r.completion_reason==="not_started" ? "—" : <>
+                      <strong>{format(r.score.total)}</strong> / 100{!hasFinalScore(r) && <small>{r.practice ? "Practice" : "Provisional"}</small>}</>}
+                      {r.build_counts?.total ? <small>Build {r.build_counts.passed}/{r.build_counts.total}</small> : null}
+                      {r.debug_counts?.total ? <small>Debug {r.debug_counts.passed}/{r.debug_counts.total}</small> : null}
+                    </td>
+                    <td data-label="AI usage"><strong>{format(r.used)}</strong> / {format(r.challenge.budget)}
+                      <progress aria-label="Token budget used" value={r.used} max={r.challenge.budget || 1}/>
+                      <small>{r.turn_count} prompts</small>
+                    </td>
+                    <td data-label="Review"><button className="table-link" aria-label={"Review "+r.candidate+" · "+r.challenge.title} disabled={!!loadingId} onClick={()=>void load(r.id)}>Open <ArrowUpRight size={15}/></button></td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div> : <div className="dash-empty">{records.length ? <><p>No attempts match these filters.</p>
+              <button className="table-link" onClick={()=>{setSource("");setGroupId("");filter("");setSearch("");}}>Clear filters</button></> :
+              <p>Scorecards will appear when a candidate starts. Check the assessment schedule for invitations.</p>}</div>}
+            <Pager page={page} count={visible.length} change={setIndex}/>
           </section>
-          {!!complete.length && (
+          {!!scoped && !!complete.length && (
             <section className="panel comparison">
               <div className="management-head">
                 <div>
                   <h2>Score and token usage</h2>
-                  <p>Confirmed scores on a shared scale.</p>
+                  <p>Confirmed scores for {scopeName} · {format(complete.reduce((sum,r)=>sum+r.used,0)/complete.length)} tokens per confirmed attempt on average.</p>
                 </div>
               </div>
+              <details className="staff-comparison"><summary>Compare {complete.length} confirmed attempts</summary>
               <div className="compare-grid">
                 {complete.map((r) => (
                   <div key={r.id}>
@@ -770,7 +777,7 @@ export function Evaluate({
               </div>
               <p className="legend">
                 <span /> Score <span /> Budget used
-              </p>
+              </p></details>
             </section>
           )}
         </>

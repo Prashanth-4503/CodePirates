@@ -381,11 +381,13 @@ def integrity_events(session_id):
             WHERE session_id = ? ORDER BY received_at, id
         """), (session_id,))]
 
-def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, *, fingerprint=False):
+def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, *, fingerprint=False, attempt_id=None):
     query = """
-        SELECT s.data, s.revision, d.id, d.name, a.drive_id, c.id, c.name
+        SELECT s.data, s.revision, d.id, d.name, a.drive_id, c.id, c.name, i.candidate
         FROM sessions s LEFT JOIN session_workspaces scope ON scope.session_id = s.id
-        LEFT JOIN retests rt ON rt.drive_id = scope.drive_id
+        LEFT JOIN drives assigned ON assigned.id = scope.drive_id AND assigned.workspace_id = scope.workspace_id
+        LEFT JOIN drive_invites i ON i.drive_id = assigned.id AND i.session_id = s.id
+        LEFT JOIN retests rt ON rt.drive_id = assigned.id
         LEFT JOIN drives d ON d.id = COALESCE(rt.parent_drive, scope.drive_id) AND d.workspace_id = scope.workspace_id
         LEFT JOIN individual_assessments a ON a.drive_id = d.id
         LEFT JOIN training_rounds t ON t.drive_id = d.id
@@ -397,6 +399,9 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, 
     else:
         query += "scope.workspace_id = ?"
         params.append(workspace_id)
+    if attempt_id is not None:
+        query += " AND s.id = ?"
+        params.append(attempt_id)
     if drive_id:
         query += " AND (scope.drive_id = ? OR d.id = ?)"
         params.append(drive_id)
@@ -411,7 +416,7 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, 
             return connection.execute(sql(query), params).fetchall()
         rows = connection.execute(sql(query), params).fetchall()
     records = []
-    for data, revision, campaign, title, individual, cohort, cohort_name in rows:
+    for data, revision, campaign, title, individual, cohort, cohort_name, candidate in rows:
         record = json.loads(data)
         if record["synthetic"]:
             report = {"source": "synthetic"}
@@ -422,6 +427,11 @@ def evaluation_records(workspace_id, drive_id=None, source=None, group_id=None, 
         else:
             report = {"source": "practice"}
         if source is None or report["source"] == source:
+            # Roster identity stays outside the stored session and candidate views.
+            if candidate:
+                profile = json.loads(candidate)
+                report.update({"candidate_" + field: profile[field] for field in
+                               ("email", "external_id", "department") if profile.get(field)})
             records.append(({**record, "_revision": revision}, report))
     return records
 

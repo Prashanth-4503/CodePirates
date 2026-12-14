@@ -11,7 +11,7 @@ export const workspaceTabs = {
     "models",
     "profile",
   ],
-  evaluator: ["scorecards", "training", "profile"],
+  evaluator: ["scorecards", "assessments", "training", "profile"],
   candidate: ["candidate", "profile"],
 } as const;
 

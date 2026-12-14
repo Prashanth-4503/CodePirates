@@ -255,7 +255,7 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(registered.json()["workspace_id"], self.workspace_id)
         self.assertEqual(self.signup(self.client(), "review@example.test", invitation=token).status_code, 400)
         self.assertEqual(reviewer.get("/v1/evaluation").status_code, 200)
-        self.assertEqual(reviewer.get("/v1/drives").status_code, 403)
+        self.assertEqual(reviewer.get("/v1/drives").json(), [])
         self.assertEqual(reviewer.get("/v1/admin/challenges").status_code, 403)
         self.assertEqual(reviewer.post("/v1/account/logout").status_code, 204)
         self.assertEqual(reviewer.get("/v1/account").status_code, 401)
@@ -269,6 +269,55 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(error.status_code, 422)
         valid = self.owner.post("/v1/drives/preview", files={"file": xlsx([("First", "student@example.test", "Engineering", 1)])})
         self.assertEqual(valid.json(), {"count": 1, "sample": [{"name": "First", "email": "student@example.test", "department": "Engineering", "external_id": "1"}]})
+
+    def test_evaluator_schedule_scorecard_and_single_export_are_workspace_scoped(self):
+        key = self.owner.post("/v1/team/invitations", json={"email": "read@example.test"}).json()["token"]
+        reviewer, other, learner = self.client(), self.client(), self.client()
+        self.assertEqual(self.signup(reviewer, "read@example.test", invitation=key).status_code, 201)
+        self.register_admin(other, "elsewhere@example.test")
+        self.signup(learner, "learner@example.test")
+        drive = self.make_drive()
+        roster = self.owner.get("/v1/drives/" + drive).json()["roster"]
+        schedule = reviewer.get("/v1/drives")
+        self.assertEqual(schedule.json()[0]["status_counts"], {"invited": 6})
+        self.assertNotIn(roster[0]["code"], schedule.text)
+        self.assertNotIn(roster[0]["email"], schedule.text)
+        self.assertEqual(reviewer.get("/v1/drives/" + drive).status_code, 403)
+        self.assertEqual(reviewer.get("/v1/drives/" + drive + "/invitations.xlsx",
+                                      params={"origin": "https://proofloop.example"}).status_code, 403)
+        attempts = []
+        for i in range(2):
+            body = dict(name="Same Name", email=f"recipient{i}@example.test", challenge_id="retry-scheduler")
+            self.assertEqual(reviewer.post("/v1/assessments", json=body).status_code, 403)
+            campaign = self.owner.post("/v1/assessments", json=body).json()["id"]
+            code = self.owner.get("/v1/drives/" + campaign).json()["roster"][0]["code"]
+            invitations = reviewer.get("/v1/assessments")
+            self.assertIn(body["email"], invitations.text)
+            self.assertNotIn(code, invitations.text)
+            session = self.client().post("/v1/check-in/begin", json={"code": code}).json()["session"]
+            self.assertNotIn("candidate_email", session)
+            attempts.append(session["id"])
+        for route in ("/v1/drives", "/v1/assessments", "/v1/evaluation"):
+            self.assertEqual(learner.get(route).status_code, 403)
+            self.assertEqual(other.get(route).json(), [])
+        rows = reviewer.get("/v1/evaluation").json()
+        self.assertEqual({row["id"] for row in rows}, set(attempts))
+        for row in rows:
+            detail = reviewer.get("/v1/evaluation/" + row["id"]).json()
+            self.assertEqual(detail["candidate_email"], f"recipient{attempts.index(row['id'])}@example.test")
+            for field in ("report", "model", "candidate_email", "run_count", "revision_count", "build_counts", "debug_counts"):
+                self.assertEqual(detail[field], row[field])
+            self.assertNotIn("candidate_email", store.get("sessions", row["id"]))
+        path = "/v1/evaluation/export.xlsx"
+        params = {"attempt_id": attempts[0]}
+        exported = reviewer.get(path, params=params)
+        sheet = load_workbook(io.BytesIO(exported.content))["Scorecards"]
+        self.assertEqual(sheet.max_row, 2)
+        self.assertEqual(sheet.cell(2, 28).value, attempts[0])
+        self.assertEqual(other.get(path, params=params).status_code, 404)
+        self.assertEqual(learner.get(path, params=params).status_code, 403)
+        self.assertEqual(reviewer.get(path, params={"attempt_id": ""}).status_code, 404)
+        self.assertEqual(reviewer.get(path, params={**params, "drive_id": drive}).status_code, 404)
 
     def test_direct_assessment_is_available_without_a_drive(self):
         invite = self.owner.post("/v1/assessments", json={"name": "Direct Candidate", "email": "direct@example.test", "challenge_id": "retry-scheduler"})

@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { DoodleLoading } from "./doodle-loading";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
@@ -9,6 +8,10 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
+  CircleCheck,
+  Mail,
+  Activity,
+  ListChecks,
   CalendarPlus,
   Check,
   ChevronRight,
@@ -21,8 +24,9 @@ import {
   UploadCloud,
   UsersRound,
 } from "lucide-react";
+import { QueueTabs, Pager, pageSize, stamp } from "./staff-tools";
 import { ErrorBox, Modal } from "./ui";
-import { languageName, request, type Challenge } from "./types";
+import { languageName, request, RequestError, type Challenge } from "./types";
 
 type Drive = {
   id: string;
@@ -31,6 +35,7 @@ type Drive = {
   opens: number;
   closes: number;
   status: "scheduled" | "open" | "closed";
+  status_counts?: Record<string, number>;
   count: number;
   started: number;
   completed: number;
@@ -85,14 +90,34 @@ function Status({ value }: { value: string }) {
   );
 }
 
-type IndividualAssessment = Drive & { candidate: string };
+type IndividualAssessment = Drive & { candidate?: string; candidate_email?: string };
+
+function inviteStatus(item: IndividualAssessment) {
+  const state = Object.keys(item.status_counts || {}).find(k => item.status_counts?.[k]);
+  if (state && state !== "invited") return state;
+  return item.completed ? "complete" : item.started ? "started" : item.status === "closed" ? "expired" : "invited";
+}
 
 export function AssessmentInvitations({
-  onReview,
+  onReview, administrator,
 }: {
+  administrator: boolean;
   onReview: (id: string, title: string) => void;
 }) {
   const [items, setItems] = useState<IndividualAssessment[]>();
+  const [kind, setKind] = useState<"individual" | "drives">("individual");
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [index, setIndex] = useState(0);
+  const drives = kind === "drives";
+  function filter(value: string) { setStatus(value); setIndex(0); }
+  const state = (item: IndividualAssessment) => drives ? item.status : inviteStatus(item);
+  const matches = (item: IndividualAssessment, id: string) => !id || (id === "live" ? ["started","setup"].includes(state(item)) : state(item) === id);
+  const count = (id: string) => (items || []).filter(item => matches(item,id)).length;
+  const rows = (items || []).filter(item => matches(item,status) &&
+    [item.candidate, item.candidate_email, item.name, ...item.challenges.map(c => c.title)]
+      .some(label => label?.toLowerCase().includes(search.trim().toLowerCase())));
+  const page = Math.min(index, Math.max(0,Math.ceil(rows.length / pageSize)-1));
   const [invite, setInvite] = useState<{
     drive: DriveDetail;
     recipient: Invite;
@@ -101,18 +126,30 @@ export function AssessmentInvitations({
   const [form, setForm] = useState(false);
   const [error, setError] = useState("");
 
-  const refresh = useCallback(
-    () =>
-      request<IndividualAssessment[]>("/assessments")
-        .then(setItems)
-        .catch((failure: Error) => setError(failure.message)),
-    [],
-  );
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision(value => value + 1);
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(refresh, 20_000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    const controller = new AbortController();
+    let timer: number;
+    async function sync() {
+      try {
+        const results = await request<IndividualAssessment[]>(drives ? "/drives" : "/assessments", {signal: controller.signal});
+        if (!controller.signal.aborted) { setItems(results); setError(""); }
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (failure instanceof RequestError && (failure.status === 401 || failure.status === 403)) {
+          setItems(undefined);
+          setInvite(undefined);
+          location.reload();
+          return;
+        }
+        setError((failure as Error).message);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(sync, 20000);
+    }
+    void sync();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [drives,revision]);
 
   async function showInvite(id: string) {
     setError("");
@@ -130,106 +167,70 @@ export function AssessmentInvitations({
       <div className="dash-heading">
         <div>
           <h1>Assessments</h1>
-          <p>
-            Invite candidates to a timed coding challenge and follow their
-            progress.
-          </p>
+          <p>Track invitations and placement drives. <Link href="/workspace?view=training">View training cohorts</Link></p>
         </div>
-        <div className="author-actions">
-          <Link className="studio-btn quiet" href="/workspace?view=challenges">Create a challenge</Link>
-          <button className="studio-btn accent" onClick={() => setForm(true)}>
-            <Plus size={18} /> Invite a candidate
-          </button>
-        </div>
+        {administrator && <div className="author-actions">
+          {drives ? <Link className="studio-btn accent" href="/workspace?view=drives">Manage drives <ArrowRight size={16}/></Link> : <>
+            <Link className="studio-btn quiet" href="/workspace?view=challenges">Challenges</Link>
+            <button className="studio-btn accent" onClick={() => setForm(true)}><Plus size={18}/> Invite a candidate</button>
+          </>}
+        </div>}
       </div>
-      <ErrorBox error={error} />
-      <section className="dash-card">
-        <div className="dash-card-title">
-          <h2>Candidate assessments</h2>
-          {items && (
-            <span>
-              {items.length} {items.length === 1 ? "invitation" : "invitations"}
-            </span>
-          )}
+      <div className="staff-switch" role="group" aria-label="Assessment schedule">
+        {(["individual","drives"] as const).map(value => <button key={value} aria-pressed={kind === value} onClick={() => {
+          if (kind === value) return;
+          setKind(value); setItems(undefined); setSearch(""); setError(""); filter("");
+        }}>{value === "individual" ? "Individual invitations" : "Placement drives"}</button>)}
+      </div>
+      <ErrorBox error={error}/>
+      {items && <QueueTabs value={status} choose={filter} items={drives ? [
+        ["","All drives",items.length,Layers3],["scheduled","Scheduled",count("scheduled"),CalendarDays],
+        ["open","Open now",count("open"),Activity],["closed","Closed",count("closed"),CircleCheck],
+      ] : [
+        ["","All invitations",items.length,ListChecks],["invited","Awaiting start",count("invited"),Mail],
+        ["live","In progress",count("live"),Activity],["complete","Completed",count("complete"),CircleCheck],
+      ]}/>}
+      <section className="dash-card staff-list">
+        <div className="staff-toolbar">
+          <div><h2>{drives ? "Drive schedule" : "Candidate assessments"}</h2>
+            {items && <small>{rows.length} of {items.length} · Times shown in {Intl.DateTimeFormat().resolvedOptions().timeZone}</small>}</div>
+          <input aria-label="Search assessments" type="search" value={search} placeholder={drives ? "Drive or challenge" : "Name, email or challenge"}
+            onChange={e=>{setSearch(e.target.value);setIndex(0);}}/>
+          <select aria-label="Assessment status" value={status} onChange={e=>filter(e.target.value)}>
+            <option value="">All statuses</option>
+            {(drives ? ["scheduled","open","closed"] : ["invited","live","setup","started","complete","expired","disqualified","rejected","retest"]).map(s =>
+              <option key={s} value={s}>{({live:"In progress",setup:"System check",started:"Taking test",retest:"Retest issued"} as Record<string,string>)[s] || s[0].toUpperCase()+s.slice(1)}</option>)}
+          </select>
         </div>
-        {!items ? (
-          <div className="dash-empty">
-            {error ? (
-              <p>Assessments unavailable.</p>
-            ) : (
-              <DoodleLoading label="Loading assessments…" />
-            )}
-          </div>
-        ) : items.length ? (
-          <div className="dash-table-wrap">
-            <table className="dash-table">
-              <thead>
-                <tr>
-                  <th>Candidate</th>
-                  <th>Challenge</th>
-                  <th>Status</th>
-                  <th>Access</th>
-                  <th aria-label="Scorecards" />
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item) => (
-                  <tr key={item.id}>
-                    <td>
-                      <strong>{item.candidate}</strong>
-                    </td>
-                    <td>{item.name}</td>
-                    <td>
-                      <Status
-                        value={
-                          item.completed
-                            ? "complete"
-                            : item.status === "closed"
-                              ? "closed"
-                              : item.started
-                                ? "started"
-                                : "invited"
-                        }
-                      />
-                    </td>
-                    <td>
-                      <button
-                        className="table-link"
-                        onClick={() => void showInvite(item.id)}
-                      >
-                        <QrCode size={16} /> View invite
-                      </button>
-                    </td>
-                    <td>
-                      <button
-                        className="table-link"
-                        onClick={() => onReview(item.id, item.candidate)}
-                      >
-                        Scorecard <ChevronRight size={15} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="dash-empty">
-            <Image
-              className="assessment-empty-doodle"
-              src="/doodles/bug.webp"
-              width={69}
-              height={56}
-              alt=""
-              unoptimized
-            />
-            <h3>Invite your first candidate</h3>
-            <p>Choose a challenge and share a one-attempt access link.</p>
-            <button className="studio-btn quiet" onClick={() => setForm(true)}>
-              Create invitation <ArrowRight size={17} />
-            </button>
-          </div>
-        )}
+        {!items ? <div className="dash-empty">{error ? <button className="studio-btn quiet" onClick={refresh}>Retry</button> : <DoodleLoading label="Loading assessments…"/>}</div>
+        : rows.length ? <>
+          <div className="dash-table-wrap"><table className="dash-table staff-table">
+            <thead><tr><th>{drives ? "Drive" : "Candidate"}</th><th>{drives ? "Completion" : "Challenge"}</th>
+              <th>Access window</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>{rows.slice(page*pageSize,(page+1)*pageSize).map(item =>
+              <tr key={item.id}>
+                <td data-label={drives ? "Drive" : "Candidate"}><strong>{drives ? item.name : item.candidate}</strong>
+                  <small>{drives ? item.challenges.map(c => c.title).join(" · ") : item.candidate_email}</small></td>
+                <td data-label={drives ? "Completion" : "Challenge"}>{drives ? <>
+                  <strong>{item.completed} / {item.count}</strong>
+                  <progress max={item.count || 1} value={item.completed} aria-label="Completed assessments"/>
+                  <small>{item.started} started</small></> : item.name}</td>
+                <td data-label="Access window">{stamp(item.opens)}<small>Until {stamp(item.closes)}</small></td>
+                <td data-label="Status"><Status value={state(item)}/></td>
+                <td data-label="Actions"><div className="staff-actions">
+                  {administrator && !drives && <button className="table-link" onClick={() => void showInvite(item.id)}><QrCode size={15}/> View invite</button>}
+                  {item.started || item.completed || !["invited","scheduled","expired"].includes(state(item)) ?
+                    <button className="table-link" onClick={()=>onReview(item.id,item.candidate || item.name)}>Scorecards <ChevronRight size={15}/></button>
+                    : <small>No attempts yet</small>}
+                </div></td>
+              </tr>)}</tbody>
+          </table></div>
+          <Pager page={page} change={setIndex} count={rows.length}/>
+        </> : <div className="dash-empty">
+          <h3>{items.length ? "No matches" : drives ? "No placement drives scheduled" : "No individual invitations yet"}</h3>
+          {items.length ? <button className="table-link" onClick={()=>{filter("");setSearch("");}}>Clear filters</button> :
+            <p>{administrator ? "Use the action above to get started." : "Scheduled assessments appear here when an administrator creates them."}</p>}
+        </div>}
       </section>
       {form && (
         <CandidateInviteForm

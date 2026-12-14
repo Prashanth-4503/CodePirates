@@ -1,0 +1,167 @@
+/* Operator view only. Keep the sign-in page and client dashboards independent. */
+.ops-console .ops-sections {
+  position: sticky;
+  top: 20px;
+}
+.ops-console .ops-sections button {
+  color: var(--studio-ink);
+  font-size: 14px;
+}
+.ops-console .ops-sections button[aria-pressed="true"] {
+  color: var(--studio-accent-dark);
+  background: var(--studio-lavender);
+}
+.ops-console .ops-sections button:nth-child(5) { margin-top: 18px; }
+.ops-console .ops-sections button:nth-child(5)::before {
+  content: "";
+  position: absolute;
+  inset: -13px 6px auto;
+  border-top: 1px solid var(--studio-line);
+}
+.ops-console .ops-sections button:nth-child(5) { position: relative; }
+.ops-console .ops-attention {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 22px;
+  padding: 9px 18px;
+  border: 1px solid #edd3af;
+  border-radius: 12px;
+  color: #734212;
+  background: #fff6e8;
+}
+.ops-console .ops-attention h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 600 16px/1.4 var(--font-display);
+  letter-spacing: -.015em;
+}
+.ops-console .ops-attention > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 20px;
+}
+.ops-console .ops-attention button,
+.ops-console .ops-stat-list button {
+  display: inline-flex;
+  align-items: center;
+  text-align: left;
+  gap: 6px;
+  min-height: 30px;
+  color: inherit;
+  text-decoration: none;
+  padding: 0;
+  background: none;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ops-console .ops-stat-list button { color: var(--studio-accent-dark); }
+.ops-console .ops-attention button:hover,
+.ops-console .ops-stat-list button:hover { text-decoration: underline; }
+.ops-console .ops-overview h2[tabindex="-1"] { scroll-margin: 36px; }
+.ops-console .ops-kpi { padding: 17px; }
+.ops-console .ops-kpi small, .ops-console .ops-legend { font-size: 12px; }
+.ops-console .ops-kpi div > span { font-size: 13px; }
+.ops-console .ops-kpi:last-child .ops-kpi-icon {
+  background: var(--good-wash);
+  color: var(--good);
+}
+.ops-console .ops-overview-grid { align-items: stretch; }
+.ops-console .ops-stat-list > div { align-items: center; }
+.ops-console .ops-stat-list dd { font-size: 16px; }
+.ops-console .ops-range button { font-size: 12px; min-height: 30px; }
+.ops-console .ops-chart-data summary { color: var(--studio-accent); font-weight: 600; font-size: 13px; }
+.ops-console .ops-chart-data { overflow: auto; }
+.ops-console .ops-chart-data table { min-width: 100%; }
+.ops-console .ops-chart-data :is(td, th) { padding: 7px; font-size: 12px; }
+.ops-console .ops-services dd[data-alert="false"] { color: var(--studio-accent-dark); }
+.ops-console .ops-mail-help { margin-top: 12px; color: var(--warning); }
+.ops-console .ops-filters { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 15px; }
+.ops-console .ops-search { margin: 0; }
+.ops-console .ops-filters select {
+  padding: 6px 10px;
+  min-height: 40px;
+  background: var(--white);
+  border: 1px solid var(--studio-line);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.ops-console .ops-workspaces td small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--studio-muted);
+}
+.ops-console .ops-workspaces .ops-status { font-size: 12px; }
+.ops-console .ops-card-heading { flex-wrap: wrap; }
+.ops-console .ops-provision h2 { overflow-wrap: anywhere; }
+.ops-console .ops-invitation .team-invite { grid-template-columns: minmax(0, 1fr); }
+.ops-console .ops-role-list { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
+@media (max-width: 930px) {
+  .ops-console .ops-sections { position: static; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .ops-console .ops-sections button { min-height: 40px; }
+  .ops-console .ops-sections button:nth-child(5) { margin-top: 0; }
+  .ops-console .ops-sections button:nth-child(5)::before { display: none; }
+}
+@media (max-width: 740px) {
+  .ops-console .ops-topbar { flex-wrap: wrap; gap: 8px; }
+  .ops-console .ops-top-actions { flex-wrap: wrap; gap: 5px 12px; }
+  .ops-console .ops-toplink { font-size: 12px; }
+  .ops-console .ops-card-heading { gap: 8px; }
+  .ops-console .ops-audit li { flex-wrap: wrap; }
+  .ops-console .ops-kpi { padding: 12px; gap: 8px; }
+  .ops-console .ops-kpi-icon { display: none; }
+  .ops-console .ops-kpi div > span { min-height: 2.6em; }
+  .ops-console .ops-filters > * { width: 100%; }
+  .ops-console .ops-freshness { justify-content: space-between; width: 100%; }
+  .ops-console .ops-services { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ops-console .ops-services dd { font-size: 16px; }
+  .ops-console .ops-card-heading .ops-meta { flex: 0 0 100%; }
+  .ops-console .ops-workspaces .dash-table-wrap { margin: 0; }
+  .ops-console .ops-workspaces .dash-table,
+  .ops-console .ops-workspaces tbody { display: block; width: 100%; min-width: 0; }
+  .ops-console .ops-workspaces thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .ops-console .ops-workspaces tr {
+    display: grid;
+    grid-template-columns: repeat(4,minmax(0,1fr));
+    border-top: 1px solid var(--studio-line);
+    padding: 12px 0;
+    gap: 8px;
+  }
+  .ops-console .ops-workspaces td {
+    grid-column: 1 / -1;
+    padding: 0;
+    border: none;
+    white-space: normal;
+    max-width: none;
+  }
+  .ops-console .ops-workspaces td[data-field] { grid-column: auto; font-weight: 600; }
+  .ops-console .ops-workspaces td[data-field]::before {
+    display: block;
+    content: attr(data-field);
+    color: var(--studio-muted);
+    font-weight: 400;
+    font-size: 11px;
+  }
+  .ops-console .ops-workspaces .ops-no-action { display: none; }
+  .ops-console .ops-workspaces .table-link { min-height: 36px; }
+}
+@media (max-width: 560px) {
+  .ops-console .ops-sections { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .ops-console .ops-sections button { font-size: 13px; padding: 7px 4px; gap: 6px; }
+  .ops-console .ops-sections svg { width: 15px; }
+  .ops-console .ops-plot-day:nth-child(even) .ops-plot-date { visibility: hidden; }
+  .ops-console .ops-freshness { font-size: 11px; }
+}
+@media (max-width: 380px) {
+  .ops-console .ops-workspaces tr { grid-template-columns: 1fr 1fr; }
+  .ops-console .ops-plot-day:not(:nth-child(4n+1)) .ops-plot-date { visibility: hidden; }
+}

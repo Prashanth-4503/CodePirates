@@ -81,8 +81,13 @@ def summary(record, evaluator=True):
         usage = grading.token_metrics(record)
         result.update(saved=usage["estimated_saved"], token_metrics=usage)
         result.update(grading.review_counts(record))
+        result.update(model=record.get("ai_model") or result.get("model") or intelligence.MODEL,
+                      build_counts=counts(record["build_results"]), debug_counts=counts(record["debug_results"]),
+                      run_count=len(record["published_runs"]), revision_count=len(record["revisions"]))
         if "report" in record:
-            result["report"] = record["report"]
+            report = record["report"]
+            result["report"] = {k: v for k, v in report.items() if not k.startswith("candidate_")}
+            result.update({k: v for k, v in report.items() if k.startswith("candidate_")})
     return result
 
 def view(record, evaluator=False):
@@ -232,9 +237,12 @@ def workspace_scope(request, key, admin=False):
 
 def review_record(request, key, session_id):
     scope = workspace_scope(request, key)
-    if store.session_workspace(session_id) != scope:
+    # Authorize and fetch the exact row in one query, including its reporting context.
+    rows = store.evaluation_records(scope, attempt_id=session_id)
+    if not rows:
         raise HTTPException(404, "Record not found")
-    return expire(lookup("sessions", session_id))
+    record, report = rows[0]
+    return expire(record), report
 
 class Join(BaseModel):
     candidate: str = Field(min_length=1, max_length=80)
@@ -1057,18 +1065,20 @@ def evaluation(request: Request, key: AdminKey = None, drive_id: str | None = No
 
 @app.get("/v1/evaluation/export.xlsx")
 def download(request: Request, key: AdminKey = None, drive_id: str | None = None,
-             source: ReportSource | None = None, group_id: str | None = None):
+             source: ReportSource | None = None, group_id: str | None = None, attempt_id: str | None = None):
     scope = workspace_scope(request, key)
-    records = store.evaluation_records(scope, drive_id, source, group_id)
+    records = store.evaluation_records(scope, drive_id, source, group_id, attempt_id=attempt_id)
+    if attempt_id is not None and not records:
+        raise HTTPException(404, "Record not found")
     return Response(grading.export({**expire(row), "report": report} for row, report in records),
                     media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="proofloop-scorecards.xlsx"'})
 
 @app.get("/v1/evaluation/{session_id}")
 def review(session_id: str, request: Request, tasks: BackgroundTasks, key: AdminKey = None):
-    record = review_record(request, key, session_id)
+    record, report = review_record(request, key, session_id)
     schedule_submission(tasks, record)
-    return view(record, evaluator=True)
+    return view({**record, "report": report}, evaluator=True)
 
 
 @app.get("/v1/evaluation/{session_id}/incidents/{incident_id}/image")
@@ -1085,7 +1095,7 @@ def review_incident_image(session_id: str, incident_id: str, request: Request, k
 
 @app.post("/v1/evaluation/{session_id}/retry")
 def retry_evaluation(session_id: str, request: Request, tasks: BackgroundTasks, key: AdminKey = None):
-    record = review_record(request, key, session_id)
+    record, report = review_record(request, key, session_id)
     if (record["stage"] != "expired" or not record.get("evaluation_stage") or active_operation(record)
             or (record.get("last_submission") or {}).get("state") != "failed"):
         raise HTTPException(409, "This assessment has no failed deadline evaluation to retry.")
@@ -1093,11 +1103,11 @@ def retry_evaluation(session_id: str, request: Request, tasks: BackgroundTasks, 
     event(record, "Evaluator retried deadline grading", revision_id=record["revisions"][-1]["id"])
     save(record)
     schedule_submission(tasks, record)
-    return view(record, evaluator=True)
+    return view({**record, "report": report}, evaluator=True)
 
 @app.put("/v1/evaluation/{session_id}/note")
 def note(session_id: str, payload: Notes, request: Request, key: AdminKey = None):
-    record = review_record(request, key, session_id)
+    record, report = review_record(request, key, session_id)
     if active_operation(record):
         raise HTTPException(409, "The session is processing a request.")
     record["note"] = payload.note
@@ -1114,7 +1124,7 @@ class AttemptDecision(BaseModel):
 @app.put("/v1/evaluation/{session_id}/decision")
 def decide_attempt(session_id: str, payload: AttemptDecision, request: Request):
     user = accounts.require(request)
-    record = review_record(request, None, session_id)
+    record, report = review_record(request, None, session_id)
     if (record["_revision"] != payload.version or active_operation(record) or queued_submission(record)
             or record["stage"] not in ("complete", "expired", "disqualified") or record.get("decision")
             or (record.get("last_submission") or {}).get("state") == "failed"):
@@ -1141,12 +1151,12 @@ def decide_attempt(session_id: str, payload: AttemptDecision, request: Request):
         if payload.action == "retest":
             drives.reinvite(connection, record, user, now)
     record["_revision"] += 1
-    return view(record, evaluator=True)
+    return view({**record, "report": report}, evaluator=True)
 
 
 @app.put("/v1/evaluation/{session_id}/rubric/{criterion_id}")
 def adjust_rubric(session_id: str, criterion_id: str, payload: Adjustment, request: Request, key: AdminKey = None):
-    record = review_record(request, key, session_id)
+    record, report = review_record(request, key, session_id)
     if record.get("decision") or active_operation(record) or record["stage"] not in ("complete", "expired"):
         raise HTTPException(409, "Wait until the assessment has ended.")
     row = next((item for item in record.get("graded_rubric", []) if item["id"] == criterion_id), None)
@@ -1159,7 +1169,7 @@ def adjust_rubric(session_id: str, criterion_id: str, payload: Adjustment, reque
     row.update(points=current, source="Evaluator", reason=payload.reason, review=False)
     event(record, "Rubric adjusted", criterion=criterion_id, previous=previous, score=current, reason=payload.reason)
     save(record)
-    return view(record, evaluator=True)
+    return view({**record, "report": report}, evaluator=True)
 
 @app.get("/v1/evaluation/{session_id}/incidents/{incident_id}/clip")
 def review_incident_clip(session_id: str, incident_id: str, request: Request, key: AdminKey = None):
@@ -1182,7 +1192,7 @@ def review_signal(session_id: str, incident_id: str, payload: IncidentReview, re
     reviewer = accounts.require(request)
     if reviewer["role"] not in ("admin", "evaluator"):
         raise HTTPException(403, "Workspace reviewers only.")
-    record = review_record(request, None, session_id)
+    record, report = review_record(request, None, session_id)
     target = next((row for row in record["events"] if row.get("incident_id") == incident_id and row.get("incident_kind")), None)
     if not target:
         raise HTTPException(404, "Incident not found.")
@@ -1193,4 +1203,4 @@ def review_signal(session_id: str, incident_id: str, payload: IncidentReview, re
     target.setdefault("reviews", []).append({"decision": payload.decision, "reason": payload.reason.strip(),
                                              "at": time.time(), "by": reviewer["id"], "name": reviewer["name"]})
     save(record)
-    return view(record, evaluator=True)
+    return view({**record, "report": report}, evaluator=True)

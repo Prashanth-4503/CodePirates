@@ -143,6 +143,14 @@ export type TokenMetrics = {
 };
 export type ReportSource = "individual" | "cohort" | "placement" | "practice" | "synthetic";
 export type Summary = {
+  candidate_email?: string;
+  candidate_department?: string;
+  candidate_external_id?: string;
+  model?: string;
+  run_count?: number;
+  revision_count?: number;
+  build_counts?: Counts;
+  debug_counts?: Counts;
   id: string;
   candidate: string;
   challenge: Challenge;

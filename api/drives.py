@@ -169,7 +169,7 @@ def drive_view(row, status):
         "status": drive_state(opens, closes), "count": sum(status.values()),
         "full_duration": full_duration(pool),
         "started": sum(status.values()) - status["invited"] - status["setup"],
-        "completed": status["complete"],
+        "completed": status["complete"], "status_counts": dict(status),
         "challenges": [{"id": key, "title": item["title"]} for key, item in pool.items()],
     }
 
@@ -213,9 +213,16 @@ def preview(request: Request, file: Annotated[UploadFile, File()]):
     return {"count": len(roster), "sample": roster[:5]}
 
 
+def campaign_reader(request):
+    user = accounts.require(request)
+    if user["role"] not in ("admin", "evaluator"):
+        raise HTTPException(403, "Only workspace staff can view assessment schedules.")
+    return user
+
+
 @router.get("/drives")
 def index(request: Request):
-    user = accounts.require(request, admin=True)
+    user = campaign_reader(request)
     return campaign_list(user["workspace_id"], individual=False)
 
 
@@ -239,9 +246,10 @@ def campaign_list(workspace_id, individual):
         """), (workspace_id,)):
             statuses.setdefault(drive_id, Counter())[status_for(data)] += 1
             if individual:
-                candidates[drive_id] = json.loads(encoded_candidate)["name"]
+                candidates[drive_id] = json.loads(encoded_candidate)
     return [{**drive_view(row, statuses.get(row[0], Counter())),
-             **({"candidate": candidates.get(row[0])} if individual else {})} for row in drives]
+             **({"candidate": candidates.get(row[0], {}).get("name"),
+                 "candidate_email": candidates.get(row[0], {}).get("email")} if individual else {})} for row in drives]
 
 
 class AssessmentInvitation(accounts.Invitation):
@@ -251,7 +259,7 @@ class AssessmentInvitation(accounts.Invitation):
 
 @router.get("/assessments")
 def assessments(request: Request):
-    user = accounts.require(request, admin=True)
+    user = campaign_reader(request)
     return campaign_list(user["workspace_id"], individual=True)
 
 
