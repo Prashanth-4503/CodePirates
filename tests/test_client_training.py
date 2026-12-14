@@ -230,7 +230,7 @@ class ClientTrainingTests(unittest.TestCase):
             code = owner.get("/v1/drives/" + campaign).json()["roster"][0]["code"]
             started = self.client().post("/v1/check-in/begin", json={"code": code})
             self.assertEqual(started.status_code, 200, started.text)
-            self.assertEqual(started.json()["session"]["challenge"]["id"], "private-training")
+            self.assertEqual(started.json()["session"]["challenge"]["id"], "" if kind == "placement" else "private-training")
             expected[kind] = {started.json()["session"]["id"]}
         path = "/v1/evaluation"
         for kind, ids in expected.items():
@@ -290,6 +290,10 @@ class ClientTrainingTests(unittest.TestCase):
             self.assertNotIn(slug, {row["id"] for row in candidate.get("/v1/candidate").json()["challenges"]})
 
     def test_operator_publishes_practice_and_manages_circuit(self):
+        from api.race_updates import RaceUpdates
+        relay = patch.object(app.state, "race_updates", RaceUpdates(), create=True)
+        relay.start()
+        self.addCleanup(relay.stop)
         operator = self.client()
         email = "platform-operator@example.test"
         self.callback(operator, "sign-up", email)

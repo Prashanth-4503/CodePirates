@@ -40,6 +40,7 @@ for (const [path, options, starting] of [
   ["/sessions", { method: "POST" }, true],
   ["/sessions/abc", {}, false],
   ["/sessions/abc/prompt", { method: "POST", data: { request_id: "abc" } }, false],
+  ["/sessions/abc/run", { method: "POST", data: { request_id: "abc", revision_id: "revision", stage: "build" } }, false],
   ["/sessions/abc/submit?final=true", { method: "POST", data: { request_id: "abc" } }, false],
 ]) {
   test(`honors Retry-After with jitter for ${path}`, async (t) => {

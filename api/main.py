@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import rubric as scoring_rules, cache, provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
+from . import pilots, rubric as scoring_rules, cache, provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
 from .race_updates import RaceUpdates
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
@@ -33,16 +33,16 @@ def revision(record, source):
     record["revisions"].append(item)
     return item["id"]
 
-def initial(challenge, candidate, synthetic=False):
+def initial(challenge, candidate, synthetic=False, *, practice=False):
     now = time.time()
     record = {"id": identifier(), "access": secrets.token_urlsafe(32), "candidate": candidate,
               "challenge": copy.deepcopy(challenge), "started": now, "deadline": now + challenge["minutes"] * 60,
-              "scoring_version": scoring_rules.VERSION, "stage": "build", "synthetic": synthetic, "code": challenge["starter"],
+              "practice": practice, "scoring_version": scoring_rules.VERSION, "stage": "build", "synthetic": synthetic, "code": challenge["starter"],
               "adapter": runner.initial_adapter(challenge["language"]), "events": [], "turns": [], "revisions": [],
               "published_runs": [], "build_results": [], "debug_results": [], "compaction": {"through": 0, "decisions": [], "failures": {}},
               "operation": None}
     revision(record, "starter")
-    if not synthetic and proctoring.enabled():
+    if not synthetic and not practice and proctoring.enabled():
         record.update(stage="setup", proctor=proctoring.initial())
         event(record, "System check opened")
     else:
@@ -58,11 +58,13 @@ def packed_challenge(record):
 def summary(record, evaluator=True):
     result = {"id": record["id"], "candidate": record["candidate"], "challenge": packed_challenge(record["challenge"]),
             "stage": record["stage"], "deadline": record["deadline"], "started": record["started"], "synthetic": record["synthetic"],
-            "score": grading.score(record), "used": grading.tokens(record),
+            "practice": bool(record.get("practice")), "score": grading.score(record), "used": grading.tokens(record),
             "turn_count": len(record["turns"]),
             "ended_at": record.get("ended_at"), "completion_reason": record.get("completion_reason"),
             "finalizing": bool(queued_submission(record)),
             "evaluation_error": (record.get("last_submission") or {}).get("error") if record["stage"] in ("complete", "expired") else None}
+    if record.get("practice"):
+        result["model"] = (record["turns"][-1].get("model") if record["turns"] else None) or intelligence.MODEL
     if record.get("proctor"):
         result["proctor"] = proctoring.status(record)
     if record.get("decision"):
@@ -111,6 +113,10 @@ def view(record, evaluator=False):
                             "usage": {key: turn["usage"][key] for key in ("input", "output")}} for turn in record["turns"]]
         if record["stage"] == "setup" or record.get("completion_reason") == "not_started":
             result.update(code="", adapter="", revisions=[], challenge={**result["challenge"], "description": "", "cases": []})
+            if record["challenge"].get("full_duration"):
+                result["challenge"] = {"id": "", "title": "Placement assessment", "description": "", "language": "",
+                                       "minutes": record["challenge"]["minutes"], "cases": [], "hidden_count": 0,
+                                       "budget": 0, "version": 0, "published": False}
         result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id", "reviewer") and not (key == "reason" and ("organizer_id" in item or "reviewer" in item))}
                             for item in result["events"]]
     return result
@@ -250,6 +256,12 @@ class Submission(Draft):
     revision_id: str | None = Field(default=None, max_length=64)
 
 
+class PublicRun(BaseModel):
+    request_id: str = Field(pattern=r"^[a-f0-9-]{36}$")
+    revision_id: str = Field(min_length=1, max_length=64)
+    stage: Literal["build", "debug"]
+
+
 class Prompt(BaseModel):
     prompt: str = Field(min_length=1, max_length=5000)
     evidence_id: str | None = Field(default=None, max_length=60)
@@ -293,6 +305,7 @@ app.include_router(provider_settings.router)
 app.include_router(google_login.router)
 app.include_router(drives.router)
 app.include_router(operations.router)
+app.include_router(pilots.router)
 app.include_router(training.router)
 app.include_router(races.router)
 app.include_router(circuit_coach.router)
@@ -348,12 +361,14 @@ def event_readiness(drive_id: str, request: Request):
         seats = connection.execute(store.sql("SELECT count(*) FROM drive_invites WHERE drive_id = ?"),
                                    (drive_id,)).fetchone()[0]
     accounts.limit(request, "readiness", 2, 60, subject=drive_id)
-    if opens <= time.time() < closes:
+    import json
+    pool = json.loads(encoded)
+    duration = max(task["minutes"] for task in pool.values()) * 60
+    full = drives.full_duration(pool)
+    if opens <= time.time() < closes + (duration if full else 0):
         raise HTTPException(409, "Checks are disabled during the event to keep grading capacity available.")
     if runner.backend() == "Vercel Sandbox":
         raise HTTPException(503, "The fallback runner is active. Check sandbox quotas before starting a large drive.")
-    import json
-    pool = json.loads(encoded)
     started = time.monotonic()
     model, api_key = provider_settings.resolve(user["workspace_id"])
     if api_key:
@@ -366,7 +381,7 @@ def event_readiness(drive_id: str, request: Request):
     return {"runner": runner.backend(), "cases": cases, "seconds": round(time.monotonic() - started, 1),
             "database": "PostgreSQL" if store.DATABASE_URL else "SQLite",
             "provider": bool(api_key), "model": model, "email": notifications.mail_mode(),
-            "seats": seats, "latest_start": closes - max(task["minutes"] for task in pool.values()) * 60}
+            "seats": seats, "latest_start": closes if full else closes - duration}
 
 
 @app.get("/v1/admin/challenges")
@@ -399,11 +414,12 @@ def admin_save(slug: str, payload: Challenge, request: Request, key: AdminKey = 
     return record
 
 @app.post("/v1/challenges/{slug}/join", status_code=201)
-def join(slug: str, payload: Join):
+def join(slug: str, payload: Join, request: Request):
+    accounts.limit(request, "guest-practice", 150, 300)
     record = lookup("challenges", slug)
     if not record["published"]:
         raise HTTPException(404, "Challenge is not published.")
-    instance = initial(record, payload.candidate)
+    instance = initial(record, payload.candidate, practice=True)
     store.create_session(instance)
     return {"access": instance["access"], "session": view(instance)}
 
@@ -427,7 +443,7 @@ def start_candidate_attempt(slug: str, request: Request):
     challenge = store.get("challenges", slug)
     if not challenge or not challenge["published"]:
         raise HTTPException(404, "This challenge is not available.")
-    record = initial(challenge, user["name"])
+    record = initial(challenge, user["name"], practice=True)
     record["account_id"] = user["id"]
     attempt = store.create_candidate_attempt(record, user["workspace_id"], user["id"])
     return {"access": attempt["access"], "session": view(attempt)}
@@ -466,6 +482,8 @@ def require_saved_source(record, payload):
 @app.post("/v1/sessions/{key}/integrity", status_code=204)
 def integrity(key: str, payload: Integrity, request: Request, access: CandidateKey = None):
     record = session(key, access, request)
+    if record.get("practice"):
+        return Response(status_code=204)
     now = time.time()
     if payload.observed_at is not None:
         if record["started"] - 5 <= payload.observed_at <= min(now + 5, record["ended_at"] if record.get("ended_at") else record["deadline"]):
@@ -653,12 +671,17 @@ def log_run(record, rows, label):
     event(record, label, run_id=run["id"], revision_id=run["revision_id"])
 
 @app.post("/v1/sessions/{key}/run")
-async def run(key: str, request: Request, access: CandidateKey = None):
-    return await capacity.public_runs.call(_run, key, request, access)
+async def run(key: str, request: Request, access: CandidateKey = None, payload: PublicRun | None = None):
+    return await capacity.public_runs.call(_run, key, request, access, payload)
 
 
-def _run(key, request, access):
+def _run(key, request, access, payload=None):
     record = session(key, access, request)
+    if payload:
+        if any(run.get("request_id") == payload.request_id for run in record["published_runs"]):
+            return view(record)
+        if record["stage"] != payload.stage or record["revisions"][-1]["id"] != payload.revision_id:
+            raise HTTPException(409, "The revision changed. Run the public tests on the current version.")
     lock(record, "run", request)
     suite = [row for row in record["challenge"]["cases"] if not row["hidden"] and (record["stage"] != "debug" or row["debug"])]
     try:
@@ -673,7 +696,11 @@ def _run(key, request, access):
     except Exception:
         clear(record)
         raise
-    return finish_locked(record, lambda current: log_run(current, results, "Public tests reused" if reused else "Public tests run"))
+    def finish(current):
+        log_run(current, results, "Public tests reused" if reused else "Public tests run")
+        if payload:
+            current["published_runs"][-1]["request_id"] = payload.request_id
+    return finish_locked(record, finish)
 
 def grade_submission(record, final, automatic=False):
     cases = record["challenge"]["cases"]

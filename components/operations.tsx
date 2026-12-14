@@ -4,10 +4,10 @@ import Image from "next/image";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
-  ArrowLeft, ArrowUpRight, Building2, Clipboard, FileCode2, Flag, LayoutDashboard,
+  ArrowLeft, ArrowUpRight, Building2, Clipboard, FileCode2, Flag, Inbox, LayoutDashboard,
   LogOut, Plus, RefreshCw, Search, ShieldCheck, UsersRound,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { DoodleLoading } from "./doodle-loading";
 import { GoogleButton, googleMessages, startGoogle } from "./google-sign-in";
 import { Logo } from "./identity";
@@ -17,8 +17,10 @@ import { requestWhenReady, RequestError, type Challenge } from "./types";
 
 const Admin = dynamic(() => import("./management").then((module) => module.Admin));
 const OperatorCircuit = dynamic(() => import("./operator-circuit").then((module) => module.OperatorCircuit));
+const PilotRequests = dynamic(() => import("./pilot-requests").then((module) => module.PilotRequests));
 const sections = {
   overview: { label: "Overview", icon: LayoutDashboard, description: "Account, assessment, and workspace activity across ProofLoop." },
+  pilots: { label: "Pilot requests", icon: Inbox, description: "Review team enquiries. Confirm the contact and organization before inviting an administrator." },
   workspaces: { label: "Workspaces", icon: Building2, description: "Set up client organizations and manage their first administrator invitations." },
   users: { label: "Users", icon: UsersRound, description: "See how registered accounts are distributed across platform roles." },
   assessments: { label: "Global assessments", icon: FileCode2, description: "Publish practice challenges for independent candidates." },
@@ -139,7 +141,8 @@ export function Operations() {
     return () => controller.abort();
   }, []);
 
-  function reportError(failure: unknown) {
+  const reportError = useCallback((failure: unknown) => {
+    if (failure === null) return setError("");
     if (failure instanceof RequestError && failure.status === 401) {
       setDashboard(undefined);
       setInvitation(undefined);
@@ -147,7 +150,7 @@ export function Operations() {
     } else {
       setError((failure as Error).message);
     }
-  }
+  }, []);
 
   async function refresh() {
     setBusy(true);
@@ -250,6 +253,7 @@ export function Operations() {
           </div>
           <ErrorBox error={error} />
           {section === "overview" && <OperationsOverview dashboard={dashboard} openWorkspaces={() => setSection("workspaces")} />}
+          {section === "pilots" && <PilotRequests reportError={reportError} />}
           {section === "users" && <OperationsUsers dashboard={dashboard} />}
           {section === "assessments" && <GlobalAssessments />}
           {section === "circuit" && <OperatorCircuit />}

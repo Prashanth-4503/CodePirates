@@ -94,7 +94,7 @@ function exclusion(r: Summary) {
 }
 
 function hasFinalScore(record: Summary) {
-  return !exclusion(record) && !record.review_required && !record.finalizing && !record.evaluation_error &&
+  return !record.practice && !exclusion(record) && !record.review_required && !record.finalizing && !record.evaluation_error &&
     (record.stage === "complete" || record.completion_reason === "time_limit");
 }
 
@@ -366,7 +366,7 @@ export function Evaluate({
           )}
           {detail.retest_of && <p>Retest of attempt <code>{detail.retest_of}</code></p>}
           {detail.decision ? <section className="integrity-report" role="status">
-            <h2>{exclusion(detail) || "Concerns cleared"}</h2>
+            <h2>{detail.practice ? "Unverified practice" : exclusion(detail) || "Concerns cleared"}</h2>
             <p>{detail.decision.name} · {detail.decision.at && time(detail.decision.at)}</p>
             <p>{detail.decision.reason}</p>
             {detail.decision.replacement && <p>New invitation created for seven days. Check delivery or share the new code from the invitation roster.</p>}
@@ -712,12 +712,12 @@ export function Evaluate({
                         </td>
                         <td>
                           <Pill tone={hasFinalScore(r) ? "green" : ""}>
-                            {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : exclusion(r) || (hasFinalScore(r) ? "Confirmed" : r.review_required ? "Integrity pending" : stageName(r.stage))}
+                            {r.finalizing ? "Grading" : r.evaluation_error ? "Retry needed" : r.practice ? "Practice" : exclusion(r) || (hasFinalScore(r) ? "Confirmed" : r.review_required ? "Integrity pending" : stageName(r.stage))}
                           </Pill>
                         </td>
                         <td>
                           {exclusion(r) || r.stage === "disqualified" || r.evaluation_error || r.finalizing || r.stage === "setup" ? "—" :
-                            <><strong>{format(r.score.total)}</strong> / 100{!hasFinalScore(r) && <small>Provisional</small>}</>}
+                            <><strong>{format(r.score.total)}</strong> / 100{!r.practice && !hasFinalScore(r) && <small>Provisional</small>}</>}
                         </td>
                         <td>
                           <strong>{format(r.used)}</strong>

@@ -15,11 +15,12 @@ import {
 } from "./types";
 import { ErrorBox, Modal, Pill } from "./ui";
 import { DoodleLoading } from "./doodle-loading";
+import "./practice-history.css";
 import { attemptPath } from "../lib/workspace-routes";
 
 type Attempt = Pick<
   Session,
-  "id" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason" | "review_required" | "decision"
+  "id" | "practice" | "model" | "used" | "challenge" | "stage" | "deadline" | "started" | "score" | "finalizing" | "evaluation_error" | "completion_reason" | "review_required" | "decision"
 > & { training_round?: string };
 type TrainingRound = {
   code: string;
@@ -39,6 +40,22 @@ type CandidateData = {
 };
 type Opened = { access: string; session: Session };
 
+function practiceChanges(attempts: Attempt[]) {
+  const previous = new Map<string, Attempt>();
+  const changes = new Map<string, number>();
+  // Only compare confirmed attempts on the same version and scoring rubric.
+  for (const attempt of [...attempts].sort((a, b) => a.started - b.started)) {
+    if (!attempt.practice || attempt.training_round || attempt.review_required || attempt.finalizing ||
+      attempt.evaluation_error || (attempt.decision && attempt.decision.action !== "clear") ||
+      (attempt.stage !== "complete" && attempt.completion_reason !== "time_limit")) continue;
+    const key = JSON.stringify([attempt.challenge.id, attempt.challenge.version, attempt.score.version, attempt.model]);
+    const last = previous.get(key);
+    if (last) changes.set(attempt.id, Math.round((attempt.score.total - last.score.total) * 100) / 100);
+    previous.set(key, attempt);
+  }
+  return changes;
+}
+
 export function CandidateHome() {
   const router = useRouter();
   const [data, setData] = useState<CandidateData>();
@@ -50,7 +67,15 @@ export function CandidateHome() {
     let visible = true;
     request<CandidateData>("/candidate")
       .then((result) => {
-        if (visible) setData(result);
+        if (!visible) return;
+        setData(result);
+        const retry = new URLSearchParams(location.hash.slice(1)).get("retry");
+        if (retry) {
+          history.replaceState(history.state, "", location.pathname + location.search);
+          const challenge = result.challenges.find(item => item.id === retry);
+          if (challenge) setSelected(challenge);
+          else setError("That practice challenge is no longer available. Choose another below.");
+        }
       })
       .catch((failure: Error) => {
         if (visible) setError(failure.message);
@@ -59,6 +84,8 @@ export function CandidateHome() {
       visible = false;
     };
   }, []);
+
+  const changes = practiceChanges(data?.attempts ?? []);
 
   async function open(path: string, method: "GET" | "POST") {
     if (busy) return;
@@ -161,6 +188,7 @@ export function CandidateHome() {
         <div className="dash-card-title">
           <h2 id="available-heading">Independent practice</h2>
         </div>
+        <p className="practice-detail">Practice without a camera, microphone or full screen. Assigned assessments have separate checks.</p>
         {!data ? (
           <div className="dash-empty">
             {error ? (
@@ -174,7 +202,7 @@ export function CandidateHome() {
             {data.challenges.map((challenge) => {
               const active = data.attempts.find(
                 (attempt) =>
-                  !attempt.training_round &&
+                  attempt.practice && !attempt.training_round &&
                   attempt.challenge.id === challenge.id &&
                   (attempt.stage === "build" || attempt.stage === "debug"),
               );
@@ -182,7 +210,7 @@ export function CandidateHome() {
                 <article className="candidate-challenge" key={challenge.id}>
                   <div>
                     <h3>{challenge.title}</h3>
-                    <p>{challenge.description}</p>
+                    <p>{challenge.description.split(/(?<=[.!?])\s+/)[0]}</p>
                     <div className="candidate-challenge-meta">
                       <span>
                         <CodeXml size={15} />
@@ -207,7 +235,7 @@ export function CandidateHome() {
                         : setSelected(challenge)
                     }
                   >
-                    {active ? "Resume" : "Start"} <ArrowRight size={16} />
+                    {active ? "Resume" : "View challenge"} <ArrowRight size={16} />
                   </button>
                 </article>
               );
@@ -224,6 +252,7 @@ export function CandidateHome() {
           <div className="dash-card-title">
             <h2>My attempts</h2>
           </div>
+          {changes.size > 0 && <p className="practice-detail">Score changes compare practice attempts using the same model, challenge version and scoring rubric.</p>}
           <div className="dash-table-wrap">
             <table className="dash-table">
               <thead>
@@ -231,6 +260,7 @@ export function CandidateHome() {
                   <th>Challenge</th>
                   <th>Status</th>
                   <th>Score</th>
+                  <th>Tokens used</th>
                   <th aria-label="Open attempt" />
                 </tr>
               </thead>
@@ -242,7 +272,8 @@ export function CandidateHome() {
                         {attempt.training_round || attempt.challenge.title}
                       </strong>
                       <small>
-                        {new Date(attempt.started * 1000).toLocaleDateString()}
+                        {attempt.practice ? "Practice · " : ""}{new Date(attempt.started * 1000).toLocaleString(undefined,
+                          { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
                       </small>
                     </td>
                     <td>
@@ -253,7 +284,14 @@ export function CandidateHome() {
                       (attempt.stage === "complete" || attempt.completion_reason === "time_limit")
                         ? format(attempt.score.total) + " / 100" + (attempt.review_required ? " · Provisional" : "")
                         : "—"}
+                      {changes.has(attempt.id) && (
+                        <small className="practice-change">
+                          {changes.get(attempt.id)! > 0 && "+"}
+                          {changes.get(attempt.id) === 0 ? "No change" : format(changes.get(attempt.id)!) + " pts"}
+                        </small>
+                      )}
                     </td>
+                    <td>{format(attempt.used)} / {format(attempt.challenge.budget)}</td>
                     <td>
                       <button
                         className="table-link"
@@ -284,7 +322,7 @@ export function CandidateHome() {
         >
           <p>{selected.description}</p>
           <p>
-            Your {selected.minutes}-minute timer starts after the camera and full-screen check.
+            Your {selected.minutes}-minute timer starts when you select Start practice. No camera or microphone needed.
           </p>
           <ErrorBox error={error} />
           {busy && <DoodleLoading label="Getting your assessment ready…" />}
@@ -311,7 +349,7 @@ export function CandidateHome() {
                 )
               }
             >
-              {busy ? "Opening…" : "Enter workspace"} <ArrowRight size={16} />
+              {busy ? "Opening…" : "Start practice"} <ArrowRight size={16} />
             </button>
           </div>
         </Modal>

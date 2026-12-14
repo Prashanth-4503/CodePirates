@@ -1,0 +1,13 @@
+.pilot-toolbar, .pilot-inbox article, .pilot-actions, .pilot-toolbar label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+}
+.pilot-toolbar, .pilot-inbox article { justify-content: space-between; padding-block: 14px; }
+.pilot-toolbar:first-child { padding-top: 0; }
+.pilot-inbox article { border-top: 1px solid var(--studio-line); overflow-wrap: anywhere; }
+.pilot-inbox article > div:first-child { min-width: 0; }
+.pilot-inbox article h2 { font: 600 20px/1.3 var(--font-display); }
+.pilot-inbox p { margin: 4px 0; }
+.pilot-inbox > p { margin-bottom: 14px; }
+.pilot-inbox [role="status"] { color: var(--good); overflow-wrap: anywhere; }
+.pilot-toolbar select { width: auto; }
+.pilot-inbox .studio-btn { min-height: 39px; padding: 6px 11px; }

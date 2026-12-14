@@ -33,6 +33,10 @@ type CheckIn = {
   started: boolean;
   training?: boolean;
   can_start?: boolean;
+  early_setup?: boolean;
+  setup_opens?: number;
+  can_resume?: boolean;
+  full_duration?: boolean;
   signed_in?: boolean;
 };
 
@@ -41,6 +45,15 @@ const dateTime = (value: number) =>
     dateStyle: "full",
     timeStyle: "short",
   }).format(new Date(value * 1000));
+
+function checkInMessage(info: CheckIn) {
+  if (info.can_resume) return "Your assessment is still running. Resume in this browser.";
+  if (info.early_setup) return "System checks are open. You can prepare now without starting your timer.";
+  if (info.status === "scheduled") return "This check-in hasn’t opened yet.";
+  if (info.status === "closed") return "This check-in has closed.";
+  if (info.can_start === false) return "Sign in with the email your training team invited.";
+  return `Your access is open, ${info.candidate}.`;
+}
 
 export function AuthPortal({
   variant,
@@ -59,6 +72,8 @@ export function AuthPortal({
   const [invitation, setInvitation] = useState("");
   const [inviteCode, setInviteCode] = useState("");
   const [checked, setChecked] = useState<CheckIn>();
+  const canEnter = checked && checked.can_start !== false &&
+    (checked.status === "open" || checked.early_setup || checked.can_resume);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -253,7 +268,7 @@ export function AuthPortal({
                   }}
                 />
                 <ErrorBox error={error} />
-                {!checked || checked.status !== "open" ? (
+                {!canEnter ? (
                   <button
                     className="studio-btn accent portal-submit"
                     disabled={busy || !ready}
@@ -276,22 +291,21 @@ export function AuthPortal({
                 >
                   <strong>{checked.name}</strong>
                   <p>
-                    {checked.status === "scheduled"
-                      ? "This check-in hasn’t opened yet."
-                      : checked.status === "closed"
-                        ? "This check-in has closed."
-                        : checked.can_start === false
-                          ? "Sign in with the email your training team invited."
-                          : `Your access is open, ${checked.candidate}.`}
+                    {checkInMessage(checked)}
                   </p>
-                  {checked.status === "open" && checked.can_start !== false && (
-                    <p>All work stops at closing time, even if you start late.
-                      {!checked.training && " Use your exam computer. This invitation locks to the browser where you begin."}</p>
+                  {canEnter && !checked.can_resume && (
+                    <p>{checked.full_duration
+                      ? "Start before the window closes to get your full assessment time. You can finish after it closes."
+                      : "All work stops at closing time, even if you start late."}
+                      {!checked.training && " Use your exam computer. Opening the assessment or system check locks this link to your browser."}</p>
                   )}
                   <dl>
-                    <dt>Opens</dt>
+                    {checked.setup_opens && checked.setup_opens < checked.opens && (
+                      <><dt>System check</dt><dd>{dateTime(checked.setup_opens)}</dd></>
+                    )}
+                    <dt>{checked.full_duration ? "Assessment opens" : "Opens"}</dt>
                     <dd>{dateTime(checked.opens)}</dd>
-                    <dt>Closes</dt>
+                    <dt>{checked.full_duration ? "Start before" : "Closes"}</dt>
                     <dd>{dateTime(checked.closes)}</dd>
                   </dl>
                   {checked.training &&
@@ -325,7 +339,7 @@ export function AuthPortal({
                         </Link>
                       </div>
                     )}
-                  {checked.status === "open" && checked.can_start !== false && (
+                  {canEnter && (
                     <button
                       className="studio-btn accent portal-submit"
                       disabled={busy}
@@ -335,9 +349,11 @@ export function AuthPortal({
                         <DoodleLoading label="Opening assessment…" />
                       ) : (
                         <>
-                          {checked.started
+                          {checked.started || checked.can_resume
                             ? "Resume assessment"
-                            : "Start timed assessment"}
+                            : checked.setup_opens && checked.setup_opens < checked.opens
+                              ? "Open system check"
+                              : "Start timed assessment"}
                           <ArrowRight size={17} />
                         </>
                       )}

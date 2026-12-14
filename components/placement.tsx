@@ -27,6 +27,7 @@ import { languageName, request, type Challenge } from "./types";
 type Drive = {
   id: string;
   name: string;
+  full_duration?: boolean;
   opens: number;
   closes: number;
   status: "scheduled" | "open" | "closed";
@@ -398,7 +399,7 @@ export function PlacementDrives({
           )}
           {emailMode === "live" && (
             <p>
-              ProofLoop sends QR reminders 15 minutes before check-in opens.
+              ProofLoop sends QR invitations 15 minutes before the assessment opens so candidates can check their devices.
             </p>
           )}
         </div>
@@ -637,7 +638,7 @@ function DriveForm({
             </label>
             <div className="drive-time-grid">
               <label>
-                Opens
+                Assessment opens
                 <input
                   type="datetime-local"
                   name="opens"
@@ -646,7 +647,7 @@ function DriveForm({
                 />
               </label>
               <label>
-                Closes
+                Start before
                 <input
                   type="datetime-local"
                   name="closes"
@@ -657,7 +658,7 @@ function DriveForm({
             </div>
             <small>
               Times are in {Intl.DateTimeFormat().resolvedOptions().timeZone}.
-              All attempts end by closing time.
+              System checks open 15 minutes early. Anyone who starts before the cutoff gets the full challenge time, even after the window closes.
             </small>
           </div>
         </section>
@@ -869,8 +870,9 @@ function DriveOverview({
               <Status value={drive.status} />
               <h1>{drive.name}</h1>
               <p>
-                <Clock3 size={15} /> {date(drive.opens)} through{" "}
+                <Clock3 size={15} /> {drive.full_duration ? "Start window · " : ""}{date(drive.opens)} through{" "}
                 {date(drive.closes)}
+                {drive.full_duration && " · Each candidate gets the full challenge time."}
               </p>
             </div>
             <div className="dash-heading-actions">
@@ -925,7 +927,7 @@ function DriveOverview({
             {report && <div role="status">
               <p><strong>{report.cases} cases verified</strong> · {report.runner} · {report.database} · {report.seconds}s</p>
               <p>{report.model} · {report.provider ? "Access verified" : "No AI key"} · Email {report.email} · {report.seats} invited</p>
-              <p>Start by <strong>{date(report.latest_start)}</strong> for the full time allowance.
+              <p>{drive.full_duration ? "Start before " : "Start by "}<strong>{date(report.latest_start)}</strong> for the full time allowance.
                 A synchronized first prompt needs {report.seats} requests in one minute. Verify your Groq token limits and email allowance separately. This check sends no prompts or email.</p>
             </div>}
           </section>}
@@ -1074,7 +1076,9 @@ function InviteDialog({
             <QrCode size={30} />
           </div>
         )}
-        <p>Check-in opens {date(drive.opens)}.</p>
+        {drive.full_duration
+          ? <p>System checks open {date(drive.opens - 900)}. Start between {date(drive.opens)} and {date(drive.closes)} for the full challenge time.</p>
+          : <p>Check-in opens {date(drive.opens)}.</p>}
         <code>{invite.code}</code>
         <label>
           Check-in link{" "}

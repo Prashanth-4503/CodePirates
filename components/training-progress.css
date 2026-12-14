@@ -1,0 +1,29 @@
+.cohort-comparison { margin-bottom: 16px; }
+.cohort-comparison .dash-card-title { flex-wrap: wrap; }
+.cohort-comparison .dash-table { font-variant-numeric: tabular-nums; }
+.cohort-comparison th small {
+  display: block;
+  margin-top: 4px;
+  max-width: 18rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 14px;
+  color: var(--studio-ink);
+}
+.cohort-comparison tbody th {
+  background: inherit;
+  border-top: 1px solid var(--studio-line);
+  font-size: 13px;
+}
+.cohort-comparison td strong { color: var(--studio-accent); }
+.training-help {
+  margin: 0;
+  padding: 12px 15px;
+  line-height: 1.55;
+  font-size: 13px;
+  color: var(--studio-muted);
+}
+.training-detail > .training-help { padding: 0 0 15px; }
+.dash-card > .training-help { border-top: 1px solid var(--studio-line); }
+.training-help p { margin: 0; }
+.training-help p + p { margin-top: 5px; }

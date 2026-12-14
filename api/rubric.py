@@ -1,9 +1,9 @@
-"""Version 2 prompt evidence. No model, timing or token-count dependency."""
+"""Version 2 base prompt evidence. No model, timing or token-count dependency."""
 import json
 import re
 import unicodedata
 
-VERSION = 2
+VERSION = 3
 
 
 def normalize(value):
@@ -77,7 +77,7 @@ def improvement_levels(turn):
                 focus=2 if target and preserve and len(text.split()) >= 6 else int(bool(target)))
 
 
-def select(turns):
+def select(turns, evaluate=improvement_levels):
     first = next((turn for turn in turns if turn.get("stage", "build") == "build"), {})
     seen = set()
     best, rating = {}, (0, 0, 0)
@@ -88,7 +88,7 @@ def select(turns):
         seen.add(key)
         if turn is first:
             continue
-        scores = improvement_levels(turn)
+        scores = evaluate(turn)
         rank = (sum(scores.values()), scores["evidence"], int(turn.get("stage") == "debug"))
         if rank > rating:
             best, rating = turn, rank

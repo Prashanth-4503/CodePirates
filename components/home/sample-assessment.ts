@@ -17,10 +17,7 @@ export const sampleAssessment = {
     actualBehavior: publicCases[3].behavior,
   },
   rubricFlags: ["I/O contract", "Edge cases", "Verification"],
-  reviewer: {
-    draft: 38,
-    reason: "The initial prompt names both boundaries and asks to test them.",
-  },
+  verification: "The first prompt asks for a specific test with an expected result.",
   score: [
     { label: "Prompt quality", points: 40, color: "quality" },
     { label: "Prompt improvement", points: 10, color: "improvement" },
@@ -35,7 +32,7 @@ export const sampleSteps = [
     title: "Ask AI for code",
     description: "Tell AI what the code should do.",
     prompt:
-      "Return 0 seconds if a failed job can retry now. Skip it if no tries are left. Test both cases.",
+      "Given retry times, return the delay or None if exhausted. No imports. Test (100,100,1) → 0.",
     spent: 920,
     result: "pending",
   },

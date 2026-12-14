@@ -65,9 +65,11 @@ def enqueue(connection, kind, event, recipient, data, due=None, expires=None):
     """), (key, kind, recipient, json.dumps(data), now if due is None else int(due), expires)).rowcount)
 
 
-def schedule_invitation(connection, code, candidate, drive_name, opens, closes, individual=False, cohort=None):
+def schedule_invitation(connection, code, candidate, drive_name, opens, closes, individual=False, cohort=None, setup_opens=None):
     details = {"name": candidate["name"], "assessment": drive_name, "code": code,
                "opens": opens, "closes": closes, "individual": individual, "cohort": cohort}
+    if setup_opens is not None:
+        details["setup_opens"] = setup_opens
     queued = enqueue(connection, "assessment_invite", code, candidate["email"], details,
                      due=max(time.time(), opens - 900), expires=closes)
     if cohort and closes - opens >= 7200:
@@ -194,6 +196,13 @@ def message(kind, data):
         action = "Open training check-in" if cohort else "Open candidate check-in"
         details = [("Opens", schedule_time(data["opens"])), ("Closes", schedule_time(data["closes"])),
                    ("Access code", data["code"])]
+        if "setup_opens" in data:
+            intro = (f"Hi {name}, use your exam computer and stay in the same browser. "
+                     "Start during the window below to get the full assessment time, even if you finish after it closes.")
+            details = [("Assessment opens", schedule_time(data["opens"])), ("Start before", schedule_time(data["closes"])),
+                       ("Access code", data["code"])]
+            if data["setup_opens"] < data["opens"]:
+                details.insert(0, ("System check", schedule_time(data["setup_opens"])))
         attachment = qr_attachment(link)
     elif kind == "candidate_complete":
         ended = data["expired"]

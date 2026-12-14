@@ -50,8 +50,9 @@ class AssessmentTests(unittest.TestCase):
 
     def proctored_attempt(self):
         with patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"}):
-            opened = self.client.post("/v1/challenges/retry-scheduler/join", json={"candidate": "Proctor test"}).json()
-        key = opened["session"]["id"]
+            opened = initial(TEMPLATES[0], "Proctor test")
+            store.create_session(opened)
+        key = opened["id"]
         headers = {"X-Session-Key": opened["access"]}
         browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
                    "visible": True, "lighting_ok": True, **checks()}
@@ -90,6 +91,26 @@ class AssessmentTests(unittest.TestCase):
         store.save_session(record)
         fresh = self.client.get(path, headers=admin).json()
         self.assertEqual(next(r["candidate"] for r in fresh if r["id"] == sid), "Updated candidate")
+
+    def test_public_run_replay_and_stale_revision(self):
+        record = self.client.get(self.sid, headers=self.headers).json()
+        payload = {"request_id": str(uuid.uuid4()), "revision_id": record["revisions"][-1]["id"], "stage": "build"}
+        def send(body):
+            return self.client.post(self.sid + "/run", headers=self.headers, json=body)
+        with patch.object(runner, "evaluate", return_value=[]) as execute:
+            self.assertEqual(send(payload).status_code, 200)
+            self.assertEqual(len(send(payload).json()["published_runs"]), 1)
+            self.assertEqual(send(dict(payload, request_id=str(uuid.uuid4()), revision_id="old")).status_code, 409)
+            execute.assert_called_once()
+
+    def test_practice_boundary_is_server_selected(self):
+        with patch.dict(os.environ, PROOFLOOP_PROCTORING="1"):
+            sample = self.client.post("/v1/challenges/retry-scheduler/join",
+                                      json={"candidate": "Solo", "practice": False}).json()["session"]
+            self.assertTrue(sample["practice"])
+            self.assertEqual(sample["stage"], "build")
+            self.assertNotIn("proctor", sample)
+            self.assertEqual(initial(TEMPLATES[0], "Assigned")["stage"], "setup")
 
     def test_proctor_check_gates_candidate_actions_and_sets_timer_at_start(self):
         key, path, headers, browser = self.proctored_attempt()
@@ -360,15 +381,24 @@ class AssessmentTests(unittest.TestCase):
         self.assertIsNone(reviewed["evaluation_error"])
         self.assertEqual(reviewed["checkpoints"]["build"], applied["revisions"][-1]["id"])
 
+    def test_practice_ignores_integrity_receipts(self):
+        response = self.client.post(self.sid + "/integrity", headers=self.headers, json={"type": "Tab switched"})
+        self.assertEqual(response.status_code, 204)
+        current = self.client.get(self.sid, headers=self.headers).json()
+        self.assertNotIn("Tab switched", {item["type"] for item in current["events"]})
+
     def test_integrity_receipts_are_idempotent_during_grading(self):
-        key = self.sid.rsplit("/", 1)[-1]
+        key, path, headers, browser = self.proctored_attempt()
+        started = self.client.post(path + "/proctor/ready", headers=headers, json=browser)
+        self.assertEqual(started.status_code, 200)
+        headers["X-ProofLoop-Proctor"] = started.json()["pass"]
         record = store.get("sessions", key)
         record["operation"] = {"id": "running", "kind": "run", "until": time.time() + 30}
         store.save_session(record)
         event = {"type": "Tab switched", "id": str(uuid.uuid4()), "observed_at": time.time()}
         for _ in range(2):
-            self.assertEqual(self.client.post(self.sid + "/integrity", headers=self.headers, json=event).status_code, 204)
-        current = self.client.get(self.sid, headers=self.headers).json()
+            self.assertEqual(self.client.post(path + "/integrity", headers=headers, json=event).status_code, 204)
+        current = self.client.get(path, headers=headers).json()
         self.assertEqual(len([row for row in current["events"] if row["type"] == "Tab switched"]), 1)
         self.assertEqual(current["session_revision"], record["_revision"])
 

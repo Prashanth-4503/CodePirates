@@ -225,8 +225,13 @@ def initialize():
         connection.execute("""CREATE TABLE IF NOT EXISTS retests (
             drive_id TEXT PRIMARY KEY REFERENCES drives(id), original TEXT UNIQUE NOT NULL,
             parent_drive TEXT NOT NULL REFERENCES drives(id))""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS pilot_requests (
+            id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL, organization TEXT NOT NULL, email TEXT NOT NULL,
+            audience TEXT NOT NULL, size_band TEXT NOT NULL, status TEXT NOT NULL, created BIGINT NOT NULL,
+            version INTEGER NOT NULL DEFAULT 1)""")
+        connection.execute("CREATE INDEX IF NOT EXISTS pilot_requests_queue ON pilot_requests (status, created, id)")
         if DATABASE_URL:
-            for table in ("workspace_ai", "retests", "operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
+            for table in ("pilot_requests", "workspace_ai", "retests", "operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
                           "training_members", "training_rounds", "training_invites", "circuit_settings"):
                 connection.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         if supabase_scheduler:
@@ -256,7 +261,7 @@ def import_legacy_sqlite(destination):
     # The named API Sandbox is stopped before its successor imports the snapshot.
     # Copy the old rows and the import marker in one destination transaction.
     tables = (
-        "challenges", "sessions", "race_rooms", "workspaces", "demo_workspaces", "users",
+        "pilot_requests", "challenges", "sessions", "race_rooms", "workspaces", "demo_workspaces", "users",
         "account_profiles", "account_sessions", "team_invitations", "staff_grants", "staff_invitations", "request_limits",
         "workspace_challenges", "drives", "individual_assessments", "drive_invites", "workspace_ai", "retests",
         "session_workspaces", "candidate_attempts", "google_identities", "google_flows",
@@ -426,7 +431,8 @@ def create_candidate_attempt(record, workspace_id, user_id):
         """), (user_id,))
         for data, revision in rows:
             existing = json.loads(data)
-            same_challenge = (not existing.get("training_round") and
+            same_challenge = (bool(existing.get("practice")) == bool(record.get("practice")) and
+                              not existing.get("training_round") and
                               existing["challenge"]["id"] == record["challenge"]["id"])
             disqualified = (existing["stage"] == "disqualified" and
                             existing["challenge"]["version"] == record["challenge"]["version"])

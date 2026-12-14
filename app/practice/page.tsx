@@ -426,7 +426,7 @@ export default function Page() {
               <>
                 <div className="page-heading">
                   <h1>Choose an assessment</h1>
-                  <p>Use a desktop with a camera and mic. Your timer starts after room, desk and full-screen checks.</p>
+                  <p>Practice on your own without a camera, microphone or fullscreen. These scores are for learning only.</p>
                 </div>
                 <div className="challenge-list">
                   {challenges.map((c) => (
@@ -504,8 +504,7 @@ export default function Page() {
               />
             </label>
             <p>
-              Your timer begins when you start. Prompts, revisions, runs, and
-              tab or paste events are recorded for evaluator review.
+              Your timer starts immediately. We save your prompts, revisions and tests for feedback. This is unverified practice.
             </p>
             <ErrorBox error={joinError} />
             {joining && (
@@ -578,7 +577,7 @@ export default function Page() {
             testing a repair.
           </p>
           <p>
-            Scorecards include prompt quality (40), improvement (10), build
+            Automatic scoring covers prompt quality (40), improvement (10), build
             tests (30), and debug tests (20). Token use appears alongside the
             score.
           </p>

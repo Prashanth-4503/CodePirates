@@ -111,8 +111,8 @@ export default function AssessmentLibrary() {
             </Link>
             <h1 id="library-title">Assessment library</h1>
             <p>
-              Guide the AI, run its code, and diagnose an injected bug. Every
-              attempt records the prompts, tests, and tokens behind your score.
+              Practice with AI, run tests and repair a bug. No camera, microphone
+              or full screen required.
             </p>
           </div>
           <Image
@@ -160,7 +160,7 @@ export default function AssessmentLibrary() {
                 </span>
                 <div>
                   <h3>{challenge.title}</h3>
-                  <p>{challenge.description.split(/\n\s*\n/)[0]}</p>
+                  <p>{selected === challenge.id ? challenge.description : challenge.description.split(/(?<=[.!?])\s+/)[0]}</p>
                   <div className="library-facts">
                     <span>{languageName(challenge.language)}</span>
                     <span>
@@ -184,7 +184,7 @@ export default function AssessmentLibrary() {
                       setStartError("");
                     }}
                   >
-                    Open assessment <ArrowRight size={16} />
+                    View challenge <ArrowRight size={16} />
                   </button>
                 )}
               </div>
@@ -213,7 +213,7 @@ export default function AssessmentLibrary() {
                         <DoodleLoading label="Opening assessment…" />
                       ) : (
                         <>
-                          Open system check <ArrowRight size={16} />
+                          Start practice <ArrowRight size={16} />
                         </>
                       )}
                     </button>
@@ -226,7 +226,7 @@ export default function AssessmentLibrary() {
                       Cancel
                     </button>
                   </div>
-                  <small>Use a desktop with a camera and mic. Your timer starts after room, desk and full-screen checks.</small>
+                  <small>Your {challenge.minutes}-minute timer starts when you select Start practice. Keep this tab to return to your guest attempt.</small>
                   {startError && <p role="alert">{startError}</p>}
                 </form>
               )}

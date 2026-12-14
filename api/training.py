@@ -1,4 +1,5 @@
 """Recurring training rounds for a private workspace roster."""
+import io
 import json
 import time
 import uuid
@@ -8,6 +9,9 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel, Field
 
 from . import accounts, drives, grading, notifications, store
@@ -109,6 +113,69 @@ def schedule_round(cohort_id: str, payload: RoundPlan, request: Request):
     return drives.drive_view((drive_id, name, opens, closes, encoded), Counter(invited=len(members)))
 
 
+def round_result(data):
+    status = drives.status_for(data)
+    record = json.loads(data) if data else None
+    result = dict(status=status, score=None, tokens=None, debug_pass=None, model=None)
+    if not record or status in ("rejected", "retest", "disqualified"):
+        return result
+    if (record.get("operation") or {}).get("kind") == "submit":
+        return {**result, "status": "grading"}
+    automatic = record["stage"] == "expired" and record.get("completion_reason") == "time_limit"
+    if record["stage"] != "complete" and not automatic:
+        return result
+    if (record.get("last_submission") or {}).get("error"):
+        return {**result, "status": "grading_error"}
+    if grading.review_required(record):
+        return {**result, "status": "review"}
+    debug = record.get("debug_results") or []
+    return dict(status="auto_submitted" if automatic else "complete",
+                score=grading.score(record)["total"], tokens=grading.tokens(record),
+                debug_pass=bool(debug) and all(case["passed"] for case in debug),
+                model=record.get("ai_model"))
+
+
+def progress_comparison(rounds, learners):
+    """Use the same two rounds for every learner. Keep nonparticipants in the coverage counts."""
+    closed = [r for r in rounds if r["status"] == "closed" and not r["retest"]]
+    if len(closed) < 2:
+        return None
+    first, last = closed[0], closed[-1]
+    warning = None
+    if first["closes"] > last["opens"]:
+        warning = "Round windows overlap. Schedule the follow-up after the baseline closes."
+    elif first["challenges"] != last["challenges"]:
+        warning = "Challenge, version, budget, duration or scoring rules changed. Repeat the same assessment for a direct comparison."
+    pairs = []
+    changed_model = 0
+    for person in learners:
+        results = {row["round_id"]: row for row in person["results"] if row["score"] is not None}
+        a, b = results.get(first["id"]), results.get(last["id"])
+        person["change"] = None
+        if not (a and b):
+            continue
+        if a["model"] != b["model"]:
+            changed_model += 1
+            continue
+        pairs.append((a, b))
+        if not warning:
+            person["change"] = round(b["score"] - a["score"], 2)
+
+    def summary(day, index):
+        def average(key, scale=1):
+            return round(scale * sum(pair[index][key] for pair in pairs) / len(pairs), 2) if pairs else None
+
+        return dict(round_id=day["id"], name=day["name"], invited=day["count"], finalized=day["finalized"],
+                    score=average("score"), debug_rate=average("debug_pass", 100), tokens=average("tokens"))
+
+    baseline, latest = summary(first, 0), summary(last, 1)
+    delta = None
+    if pairs and not warning:
+        delta = {key: round(latest[key] - baseline[key], 2) for key in ("score", "debug_rate", "tokens")}
+    return dict(baseline=baseline, latest=latest, matched=len(pairs), changed_model=changed_model,
+                warning=warning, delta=delta)
+
+
 def overview(workspace_id, cohort_id):
     with store.db() as connection:
         cohort = owned_cohort(connection, workspace_id, cohort_id)
@@ -117,11 +184,19 @@ def overview(workspace_id, cohort_id):
                         SELECT id, name, email, department, external_id FROM training_members
                         WHERE cohort_id = ? ORDER BY name, id
                     """), (cohort_id,))}
-        rounds = {row[0]: drives.drive_view(row, Counter()) for row in connection.execute(store.sql("""
-            SELECT d.id, d.name, d.opens, d.closes, d.challenges FROM training_rounds t
-            JOIN drives d ON d.id = t.drive_id WHERE t.cohort_id = ? AND d.workspace_id = ?
-            ORDER BY d.opens, d.id
-        """), (cohort_id, workspace_id))}
+        rounds = {}
+        for row in connection.execute(store.sql("""
+            SELECT d.id, d.name, d.opens, d.closes, d.challenges, rt.drive_id FROM training_rounds t
+            JOIN drives d ON d.id = t.drive_id LEFT JOIN retests rt ON rt.drive_id = d.id
+            WHERE t.cohort_id = ? AND d.workspace_id = ? ORDER BY d.opens, d.id
+        """), (cohort_id, workspace_id)):
+            day = drives.drive_view(row[:5], Counter())
+            day.update(retest=row[5] is not None, finalized=0)
+            snapshot = json.loads(row[4])
+            for challenge in day["challenges"]:
+                frozen = snapshot[challenge["id"]]
+                challenge.update({k: frozen.get(k) for k in ("version", "minutes", "budget", "scoring_version")})
+            rounds[row[0]] = day
         for member_id, drive_id, session_id, data in connection.execute(store.sql("""
             SELECT m.id, d.id, i.session_id, s.data FROM training_rounds t
             JOIN drives d ON d.id = t.drive_id
@@ -130,19 +205,17 @@ def overview(workspace_id, cohort_id):
             LEFT JOIN sessions s ON s.id = i.session_id
             WHERE t.cohort_id = ? AND d.workspace_id = ? ORDER BY d.opens, d.id
         """), (cohort_id, workspace_id)):
-            status = drives.status_for(data)
-            completed = json.loads(data) if status == "complete" else None
-            score = grading.score(completed)["total"] if completed and not grading.review_required(completed) else None
-            usage = grading.tokens(completed) if completed else None
+            result = round_result(data)
             day = rounds[drive_id]
-            if status == "invited" and day["status"] == "closed":
-                status = "absent"
+            if result["status"] == "invited" and day["status"] == "closed":
+                result["status"] = "absent"
             day["count"] += 1
-            day["started"] += status not in ("invited", "absent")
-            day["completed"] += status == "complete"
-            learners[member_id]["results"].append(dict(round_id=drive_id, session_id=session_id, status=status,
-                                                       score=score, tokens=usage))
-    return {**cohort, "learners": list(learners.values()), "rounds": list(rounds.values())}
+            day["started"] += result["status"] not in ("invited", "absent", "setup")
+            day["completed"] += result["status"] in ("complete", "auto_submitted", "review")
+            day["finalized"] += result["score"] is not None
+            learners[member_id]["results"].append(dict(round_id=drive_id, session_id=session_id, **result))
+    comparison = progress_comparison(rounds.values(), learners.values())
+    return {**cohort, "learners": list(learners.values()), "rounds": list(rounds.values()), "comparison": comparison}
 
 
 @router.get("/{cohort_id}")
@@ -153,14 +226,49 @@ def detail(cohort_id: str, request: Request):
 @router.get("/{cohort_id}/progress.xlsx")
 def export_progress(cohort_id: str, request: Request):
     report = overview(staff_account(request)["workspace_id"], cohort_id)
-    rounds = {row["id"]: row["name"] for row in report["rounds"]}
-    rows = []
+    rounds = {row["id"]: row for row in report["rounds"]}
+    workbook = Workbook()
+    details = workbook.active
+    details.title = "Training progress"
+    details.append(["Learner", "Email", "Department", "Employee ID", "Round", "Status", "Score", "Tokens",
+                    "Full debug pass", "Model", "Retest", "Round ID"])
     for learner in report["learners"]:
         for result in learner["results"]:
-            rows.append([learner["name"], learner["email"], learner["department"], learner["employee_id"],
-                         rounds[result["round_id"]], result["status"], result["score"], result["tokens"]])
-    return drives.workbook_response(["Learner", "Email", "Department", "Employee ID", "Round", "Status", "Score", "Tokens"],
-                                    rows, "training-progress.xlsx", sheet_name="Training progress")
+            day = rounds[result["round_id"]]
+            details.append([learner["name"], learner["email"], learner["department"], learner["employee_id"],
+                            day["name"], result["status"], result["score"], result["tokens"], result["debug_pass"],
+                            result["model"], day["retest"], day["id"]])
+    comparison = report["comparison"]
+    if comparison:
+        sheet = workbook.create_sheet("Cohort comparison")
+        a, b = comparison["baseline"], comparison["latest"]
+        sheet.append(["Metric", "Baseline", "Latest closed round", "Change"])
+        sheet.append(["Round", a["name"], b["name"]])
+        sheet.append(["Round ID", a["round_id"], b["round_id"]])
+        for key, name in (("invited", "Invited"), ("finalized", "Final results"), ("score", "Mean score / 100"),
+                          ("debug_rate", "Full debug pass % (change in percentage points)"), ("tokens", "Mean tokens")):
+            sheet.append([name, a[key], b[key], (comparison["delta"] or {}).get(key)])
+        sheet.append(["Matched learners", comparison["matched"]])
+        sheet.append(["Excluded due to model changes", comparison["changed_model"]])
+        sheet.append(["Means and pass rates use paired final results only."])
+        sheet.append(["Retests excluded. Missing the debug round counts as no pass."])
+        if comparison["warning"]:
+            sheet.append(["Comparability", comparison["warning"]])
+    for sheet in workbook:
+        sheet.freeze_panes = "B2"
+        for column in sheet.columns:
+            header = column[0]
+            header.fill = PatternFill("solid", fgColor="363AC7")
+            header.font = Font(color="FFFFFF", bold=True)
+            sheet.column_dimensions[header.column_letter].width = min(65, max(16, max(len(str(c.value or "")) for c in column) + 3))
+            for cell in column:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+    details.auto_filter.ref = details.dimensions
+    output = io.BytesIO()
+    workbook.save(output)
+    return Response(output.getvalue(), media_type=drives.XLSX,
+                    headers={"Content-Disposition": 'attachment; filename="training-progress.xlsx"'})
 
 
 def learner_rounds(user_id):

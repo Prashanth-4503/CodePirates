@@ -187,6 +187,13 @@ def prompt_guardrail(record, prompt, evidence):
         if outcome and concrete and (evidence or re.search(r"\b(?:adapter|postprocess|expected|actual|regression|returns?|instead)\b", direction)):
             return None
         return "Explain what the failing case returns and what the adapter should return instead. Attach the public test if available."
+    if record.get("scoring_version", 1) >= 3 and not record.get("turns") and not evidence:
+        from .grounding import grounding
+        alignment = grounding(record["challenge"], prompt)
+        if alignment == "unrelated":
+            return "Connect the instruction to this challenge. Name a task input or show how a public example should behave."
+        if alignment == "conflict":
+            return "Your example contradicts a public test. Check its expected output before sending."
     algorithm = re.search(
         r"\b(?:sort|group|filter|rank|split|merge)\b.{1,80}\b(?:by|into|using)\s+\w+"
         r"|\b(?:use|apply|implement|try)\s+(?:a\s+)?(?:binary search|dynamic programming|hash map|two pointers|sliding window|breadth.first search|depth.first search)\b",

@@ -39,6 +39,7 @@ import {
 } from "./types";
 import { ErrorBox, Modal, Pill, ScoreTiles, TokenCard } from "./ui";
 import { DoodleLoading } from "./doodle-loading";
+import { PracticeFeedback } from "./practice-feedback";
 import { AssessmentProctor, useAssessmentProctor } from "./assessment-proctor";
 
 type SavedPrompt = {
@@ -258,6 +259,7 @@ export function Workspace({
   const access = credentials.access;
   const draftKey = "proofloop-prompt:" + credentials.id;
   const integrityKey = "proofloop-integrity:" + credentials.id;
+  const practice = !!session.practice && !session.proctor;
   const active = session.stage === "build" || session.stage === "debug";
   const { code, adapter } = session;
   const revisionId = session.revisions.at(-1)?.id;
@@ -279,6 +281,7 @@ export function Workspace({
         seenRevision.current = next.session_revision;
       }
       if (next.stage !== session.stage && next.stage === "debug") {
+        setConfirm(false);
         setFile("adapter");
         setDraft("");
       }
@@ -308,6 +311,8 @@ export function Workspace({
     sid, access, status: session.proctor, monitored: session.stage === "setup" || (active && !timedOut),
     onSession: receive,
   });
+  const latestPass = useRef(proctor.pass);
+  latestPass.current = proctor.pass;
   const showCheck = proctor.guarded && Boolean(session.proctor);
 
   useEffect(() => {
@@ -450,7 +455,7 @@ export function Workspace({
   ]);
 
   const flushIntegrity = useCallback(async () => {
-    if (flushingIntegrity.current || !navigator.onLine) return;
+    if (practice || flushingIntegrity.current || !navigator.onLine) return;
     flushingIntegrity.current = true;
     try {
       for (const item of readBrowser<IntegrityEvent[]>(integrityKey, [])) {
@@ -465,16 +470,16 @@ export function Workspace({
     } finally {
       flushingIntegrity.current = false;
     }
-  }, [access, integrityKey, sid]);
+  }, [access, integrityKey, practice, sid]);
 
   const integrity = useCallback(
     (type: IntegrityEvent["type"]) => {
-      if (!active || timedOut) return;
+      if (practice || !active || timedOut) return;
       const item = { id: crypto.randomUUID(), type, observed_at: (performance.now() + clockOffset) / 1000 };
       writeBrowser(integrityKey, [...readBrowser<IntegrityEvent[]>(integrityKey, []).slice(-79), item]);
       void flushIntegrity();
     },
-    [active, clockOffset, flushIntegrity, integrityKey, timedOut],
+    [active, clockOffset, flushIntegrity, integrityKey, practice, timedOut],
   );
 
   useEffect(() => {
@@ -490,13 +495,13 @@ export function Workspace({
     void flushIntegrity();
     window.addEventListener("offline", offline);
     window.addEventListener("online", online);
-    const timer = window.setInterval(() => void flushIntegrity(), 20000);
+    const timer = practice ? undefined : window.setInterval(() => void flushIntegrity(), 20000);
     return () => {
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
       window.clearInterval(timer);
     };
-  }, [flushIntegrity, integrity]);
+  }, [flushIntegrity, integrity, practice]);
 
   const blockPaste = useCallback(
     (field: "code" | "prompt") => {
@@ -509,7 +514,7 @@ export function Workspace({
 
   useEffect(() => {
     const root = workspace.current;
-    if (!root || !active) return;
+    if (!root || !active || practice) return;
     const visibility = () => {
       if (document.hidden && !session.proctor) integrity("Tab switched");
     };
@@ -548,7 +553,7 @@ export function Workspace({
       );
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [active, blockPaste, integrity, proctor.flag, session.proctor]);
+  }, [active, blockPaste, integrity, practice, proctor.flag, session.proctor]);
 
   useEffect(() => {
     chatBottom.current?.scrollIntoView({
@@ -571,11 +576,12 @@ export function Workspace({
         access,
         proctor: proctor.pass,
         method: "POST",
-        signal: AbortSignal.timeout(95_000),
+        signal: AbortSignal.timeout(path === "/run" ? 150_000 : 95_000),
+        latestPass: () => latestPass.current,
         retryUntil: session.deadline * 1000 - clockOffset,
-        onCapacityWait: () => setBusy("AI is busy. Retrying your saved prompt…"),
-        data: submissionId
-          ? { revision_id: revisionId, stage: session.stage, request_id: submissionId }
+        onCapacityWait: () => setBusy(path === "/run" ? "Waiting for a test runner. Retrying automatically…" : "AI is busy. Retrying your saved prompt…"),
+        data: submissionId || path === "/run"
+          ? { revision_id: revisionId, stage: session.stage, request_id: submissionId ?? crypto.randomUUID() }
           : data,
         groq:
           path === "/prompt"
@@ -676,7 +682,7 @@ export function Workspace({
           <h1>{session.challenge.title}</h1>
           <p className="assessment-meta">
             {session.candidate}, {languageName(session.challenge.language)}
-            <span>Challenge v{session.challenge.version}</span>
+            <span>{practice ? "Practice · " : ""}Challenge v{session.challenge.version}</span>
           </p>
         </div>
         <div className="assessment-status">
@@ -721,7 +727,7 @@ export function Workspace({
             <button
               type="button"
               className="studio-btn quiet finish-assessment"
-              aria-label="Finish assessment"
+              aria-label="End attempt now"
               disabled={disabled}
               onClick={() => setConfirm(true)}
             >
@@ -732,9 +738,9 @@ export function Workspace({
                 alt=""
                 unoptimized
               />
-              <span className="finish-label">Finish assessment</span>
+              <span className="finish-label">End attempt now</span>
               <span className="finish-label-short" aria-hidden="true">
-                Finish
+                End now
               </span>
             </button>
           )}
@@ -783,11 +789,16 @@ export function Workspace({
           {session.decision?.action === "reject" ? <p>Attempt rejected. Contact your organizer with questions.</p> :
             session.decision?.action === "retest" ? <p>Retest issued. Use your new invitation to begin.</p> :
             session.evaluation_error ? (
-            <p role="status">{session.evaluation_error}</p>
-          ) : (
-            <p>{session.review_required ? "Provisional score · review pending" : "Final score"} <strong>{format(session.score.total)} / 100</strong></p>
-          )}
-          <ScoreTiles score={session.score} />
+              <p role="status">{session.evaluation_error}</p>
+            ) : session.finalizing ? (
+              <DoodleLoading label="Grading your submission…" />
+            ) : (
+              <>
+                <p>{practice ? "Practice score · unverified" : session.review_required ? "Provisional score · review pending" : "Final score"} <strong>{format(session.score.total)} / 100</strong></p>
+                <ScoreTiles score={session.score} />
+                {!session.review_required && <PracticeFeedback session={session} practice={practice} />}
+              </>
+            )}
         </div>
       )}
       {session.stage !== "disqualified" && session.completion_reason !== "not_started" && <div className="workspace-grid">
@@ -899,7 +910,7 @@ export function Workspace({
                 disabled={disabled}
                 onClick={() => act("Running tests…", "/run")}
               >
-                <Play size={14} /> Run tests
+                <Play size={14} /> Run public tests
               </button>
               <button
                 className="btn primary small"
@@ -907,11 +918,16 @@ export function Workspace({
                 onClick={() => act("Evaluating submission…", "/submit")}
               >
                 {session.stage === "debug"
-                  ? "Submit repair"
-                  : "Check submission"}
+                  ? "Check repair"
+                  : "Check build"}
               </button>
             </div>
           </div>
+          {active && <p className="assessment-check-hint">
+            {debug
+              ? "Check repair runs all debug tests. Passing them submits your assessment."
+              : "Check build runs public and hidden tests. Pass them all to unlock debugging."}
+          </p>}
           <div
             id="assessment-test-results"
             className="results"
@@ -1067,7 +1083,7 @@ export function Workspace({
                       blockPaste("prompt");
                       return;
                     }
-                    if (!(e.nativeEvent as InputEvent).isComposing)
+                    if (session.proctor && !(e.nativeEvent as InputEvent).isComposing)
                       proctor.recordTyping(e.target.value.length - draft.length);
                     setPasteNotice(undefined);
                     setDraft(e.target.value);
@@ -1165,8 +1181,8 @@ export function Workspace({
           />
         </Modal>
       )}
-      {confirm && (
-        <Modal title="Finish assessment?" close={() => setConfirm(false)}>
+      {confirm && active && !timedOut && (
+        <Modal title={debug ? "End your attempt now?" : "End without debugging?"} close={() => setConfirm(false)}>
           <div className="finish-confirmation">
             <Image
               src="/doodles/finish.webp"
@@ -1177,8 +1193,8 @@ export function Workspace({
             />
             <p>
               {debug
-                ? "We’ll run the final debug tests and save your score."
-                : "We’ll grade this build and close the attempt. Use Check submission if you want to continue to the debug round."}
+                ? "We’ll grade your last applied repair and close this attempt, even if some tests fail. You can’t undo this."
+                : "Ending now skips the debug round and earns 0 of 20 debug test points. To keep going, choose Continue working and then Check build."}
             </p>
           </div>
           <div className="modal-actions">
@@ -1193,7 +1209,7 @@ export function Workspace({
                 act("Evaluating submission…", "/submit?final=true");
               }}
             >
-              Evaluate revision
+              End attempt now
             </button>
           </div>
         </Modal>

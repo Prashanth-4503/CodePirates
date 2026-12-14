@@ -3,11 +3,13 @@
 import {
   ArrowRight,
   CalendarDays,
+  ChartNoAxesCombined,
   Download,
   GraduationCap,
   UsersRound,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import "./training-progress.css";
 import { DoodleLoading } from "./doodle-loading";
 import { ErrorBox, Modal, Pill } from "./ui";
 import { format, request, type Challenge } from "./types";
@@ -21,6 +23,7 @@ type Round = {
   status: "scheduled" | "open" | "closed";
   count: number;
   completed: number;
+  retest: boolean;
   challenges: { id: string; title: string }[];
 };
 type Result = {
@@ -28,6 +31,7 @@ type Result = {
   status: string;
   score: number | null;
   tokens: number | null;
+  debug_pass: boolean | null;
 };
 type Learner = {
   id: string;
@@ -36,8 +40,25 @@ type Learner = {
   department: string;
   employee_id: string;
   results: Result[];
+  change?: number | null;
+};
+type Metric = "score" | "debug_rate" | "tokens";
+type RoundSummary = Record<Metric, number | null> & {
+  name: string;
+  round_id: string;
+  invited: number;
+  finalized: number;
+};
+type Comparison = {
+  baseline: RoundSummary;
+  latest: RoundSummary;
+  matched: number;
+  changed_model: number;
+  warning: string | null;
+  delta: Record<Metric, number> | null;
 };
 type Report = {
+  comparison: Comparison | null;
   id: string;
   name: string;
   learners: Learner[];
@@ -46,6 +67,14 @@ type Report = {
 
 const resultLabels: Record<string, string> = {
   invited: "Invited",
+  setup: "System check",
+  review: "Review pending",
+  grading: "Grading",
+  grading_error: "Grading failed",
+  auto_submitted: "Submitted at deadline",
+  retest: "Retest issued",
+  rejected: "Rejected",
+  disqualified: "Disqualified",
   absent: "Missed",
   started: "In progress",
   complete: "Submitted",
@@ -56,6 +85,77 @@ const shortTime = (seconds: number) =>
     dateStyle: "medium",
     timeStyle: "short",
   }).format(seconds * 1000);
+
+const metrics: [Metric, string, string, string][] = [
+  ["score", "Average score", " / 100", " pts"],
+  ["debug_rate", "Passed all debug tests", "%", " pp"],
+  ["tokens", "Average tokens used", "", ""],
+];
+const signed = (value: number) => (value > 0 ? "+" : "") + format(value);
+
+function CohortProgress({ report }: { report: Report }) {
+  const comparison = report.comparison;
+  if (!comparison) {
+    return report.rounds.length ? (
+      <p className="training-help">
+        Progress appears after two rounds close. Repeat the same challenge for a direct comparison.
+      </p>
+    ) : null;
+  }
+  const { baseline, latest, matched, delta, changed_model, warning } = comparison;
+  const pair = [baseline, latest];
+  return (
+    <section className="dash-card cohort-comparison" aria-label="Cohort progress">
+      <div className="dash-card-title">
+        <h2><ChartNoAxesCombined size={18} /> Cohort progress</h2>
+        <Pill>{matched} of {report.learners.length} matched</Pill>
+      </div>
+      <div className="dash-table-wrap">
+        <table className="dash-table">
+          <thead>
+            <tr>
+              <th scope="col">Measure</th>
+              <th scope="col">Baseline<small>{baseline.name}</small></th>
+              <th scope="col">Latest closed round<small>{latest.name}</small></th>
+              {delta && <th scope="col">Change</th>}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Final results / invited</th>
+              {pair.map((round) => <td key={round.round_id}>{round.finalized} / {round.invited}</td>)}
+              {delta && <td>—</td>}
+            </tr>
+            {matched > 0 && metrics.map(([key, label, unit, changeUnit]) => (
+              <tr key={key}>
+                <th scope="row">{label}</th>
+                {pair.map((round) => (
+                  <td key={round.round_id}>{round[key] === null ? "—" : format(round[key]) + unit}</td>
+                ))}
+                {delta && <td><strong>{signed(delta[key])}{changeUnit}</strong></td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="training-help">
+        {warning && <p><strong>Results shown separately.</strong> {warning}</p>}
+        {!matched && <p>No learners have comparable final scores in both rounds.</p>}
+        <p>
+          We match learners with final results on the same AI model in both rounds.
+          Retests, rejected attempts and pending reviews are excluded.
+          {changed_model > 0 && ` Model changes excluded ${changed_model}.`}
+        </p>
+        {matched > 0 && (
+          <p>
+            Learners who never reached debugging count as a missed pass.
+            {delta && " pp means percentage points."} Read token use alongside correctness.
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
 
 export function TrainingCohorts({
   administrator,
@@ -255,6 +355,7 @@ export function TrainingCohorts({
               <Download size={16} /> Export progress
             </a>
           </div>
+          <CohortProgress report={detail} />
           <div className="team-grid">
             <section className="dash-card">
               <div className="dash-card-title">
@@ -376,22 +477,16 @@ export function TrainingCohorts({
                 <thead>
                   <tr>
                     <th>Learner</th>
-                    <th>Submitted</th>
-                    <th>Latest score</th>
-                    <th>Change from first submission</th>
+                    <th>Final results</th>
+                    <th>Latest final score</th>
+                    {detail.comparison?.delta && <th>Baseline to latest closed</th>}
                     <th aria-label="History" />
                   </tr>
                 </thead>
                 <tbody>
                   {detail.learners.map((person) => {
-                    const scores = person.results.flatMap((result) =>
-                      result.score === null ? [] : [result.score],
-                    );
-                    const latest = scores.at(-1);
-                    const change =
-                      scores.length > 1 && latest !== undefined
-                        ? latest - scores[0]
-                        : null;
+                    const final = person.results.filter((result) => result.score !== null);
+                    const latest = final.at(-1)?.score;
                     return (
                       <tr key={person.id}>
                         <td>
@@ -407,18 +502,16 @@ export function TrainingCohorts({
                           </small>
                         </td>
                         <td>
-                          {scores.length}/{person.results.filter(result => !["retest", "rejected"].includes(result.status)).length}
+                          {final.length}
                         </td>
                         <td>
-                          {latest === undefined
+                          {latest == null
                             ? "—"
                             : format(latest) + " / 100"}
                         </td>
-                        <td>
-                          {change === null
-                            ? "—"
-                            : (change > 0 ? "+" : "") + format(change)}
-                        </td>
+                        {detail.comparison?.delta && (
+                          <td>{person.change == null ? "—" : signed(person.change)}</td>
+                        )}
                         <td>
                           <button
                             className="table-link"
@@ -434,9 +527,8 @@ export function TrainingCohorts({
                 </tbody>
               </table>
             </div>
-            <p className="ops-muted">
-              Compare score changes using rounds with similar challenge
-              difficulty.
+            <p className="training-help">
+              History includes every round and retest. Only matched learners have a baseline change.
             </p>
           </section>
         </div>
@@ -453,6 +545,7 @@ export function TrainingCohorts({
                   <th>Round</th>
                   <th>Status</th>
                   <th>Score</th>
+                  <th>Full debug pass</th>
                   <th>Tokens</th>
                 </tr>
               </thead>
@@ -470,6 +563,7 @@ export function TrainingCohorts({
                     <td>
                       {result.score === null ? "—" : format(result.score)}
                     </td>
+                    <td>{result.debug_pass === null ? "—" : result.debug_pass ? "Yes" : "No"}</td>
                     <td>
                       {result.tokens === null ? "—" : format(result.tokens)}
                     </td>

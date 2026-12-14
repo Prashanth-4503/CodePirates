@@ -16,10 +16,11 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel, Field
 
-from . import accounts, notifications, rubric, store
+from . import accounts, notifications, proctoring, rubric, store
 
 router = APIRouter(prefix="/v1")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+SETUP_LEAD = 15 * 60
 MAX_ROSTER = 500
 MAX_FILE = 3_000_000
 CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -155,12 +156,18 @@ def status_for(data):
     return "expired" if record["deadline"] <= time.time() else "started"
 
 
+def full_duration(pool):
+    # Frozen on new placement drives only. Older invitations promised a hard stop.
+    return all(task.get("full_duration") for task in pool.values())
+
+
 def drive_view(row, status):
     drive_id, name, opens, closes, encoded = row
     pool = json.loads(encoded)
     return {
         "id": drive_id, "name": name, "opens": opens, "closes": closes,
         "status": drive_state(opens, closes), "count": sum(status.values()),
+        "full_duration": full_duration(pool),
         "started": sum(status.values()) - status["invited"] - status["setup"],
         "completed": status["complete"],
         "challenges": [{"id": key, "title": item["title"]} for key, item in pool.items()],
@@ -295,7 +302,7 @@ async def create(request: Request, file: Annotated[UploadFile, File()], name: An
     return await run_in_threadpool(create_drive, request, data, name, opens, closes, challenge_ids)
 
 
-def campaign_plan(workspace_id, name, opens, closes, challenge_ids):
+def campaign_plan(workspace_id, name, opens, closes, challenge_ids, *, placement=False):
     name = name.strip()
     if not name:
         raise HTTPException(422, "Enter a drive name.")
@@ -310,27 +317,29 @@ def campaign_plan(workspace_id, name, opens, closes, challenge_ids):
     if not 1 <= len(selected) <= 20 or any(key not in available or not available[key]["published"] for key in selected):
         raise HTTPException(422, "Choose up to 20 published challenges.")
     pool = {key: available[key] for key in sorted(selected)}
-    if end - start < max(item["minutes"] for item in pool.values()) * 60:
+    if not placement and end - start < max(item["minutes"] for item in pool.values()) * 60:
         raise HTTPException(422, "Allow enough time for the longest selected challenge.")
     return name, start, end, pool
 
 
 def create_drive(request, data, name, opens, closes, challenge_ids):
     user = accounts.require(request, admin=True)
-    name, start, end, pool = campaign_plan(user["workspace_id"], name, opens, closes, challenge_ids)
+    name, start, end, pool = campaign_plan(user["workspace_id"], name, opens, closes, challenge_ids, placement=True)
     roster = read_roster(data)
     drive_id = uuid.uuid4().hex
     assignments = pick_assignments(pool, len(roster))
-    encoded = freeze(pool)
+    encoded = freeze({key: {**task, "full_duration": True} for key, task in pool.items()})
     with store.db() as connection:
         connection.execute(store.sql("INSERT INTO drives (id, workspace_id, name, opens, closes, challenges) VALUES (?, ?, ?, ?, ?, ?)"),
                            (drive_id, user["workspace_id"], name, start, end, encoded))
         for candidate, challenge_id in zip(roster, assignments):
             code = add_invite(connection, drive_id, candidate, challenge_id)
             if not user["demo"]:
-                notifications.schedule_invitation(connection, code, candidate, name, start, end)
+                notifications.schedule_invitation(connection, code, candidate, name, start, end,
+                                                  setup_opens=start - SETUP_LEAD if proctoring.enabled() else start)
         if not user["demo"]:
-            notifications.schedule_summary(connection, user["workspace_id"], drive_id, name, end)
+            notifications.schedule_summary(connection, user["workspace_id"], drive_id, name,
+                                           end + max(task["minutes"] for task in pool.values()) * 60)
     return drive_view((drive_id, name, start, end, encoded), Counter(invited=len(roster)))
 
 
@@ -364,7 +373,7 @@ def export(drive_id: str, origin: str, request: Request):
                            datetime.fromtimestamp(row[3], UTC).isoformat()])
     roster.sort(key=lambda item: item[0].casefold())
     return workbook_response(["Name", "Email", "Department", "Candidate ID", "Assigned challenge", "Access code", "Check-in link",
-                              "Opens (ISO 8601)", "Closes (ISO 8601)"], roster, "placement-invitations.xlsx")
+                              "Opens (ISO 8601)", "Start before (ISO 8601)" if full_duration(pool) else "Closes (ISO 8601)"], roster, "placement-invitations.xlsx")
 
 
 class QRInvitation(BaseModel):
@@ -464,19 +473,32 @@ def checkin_device(request, response):
     return accounts.digest(device)
 
 
+def can_resume(record, device, now):
+    return (record["challenge"].get("full_duration") and record.get("checkin_device") == device
+            and record["stage"] in ("build", "debug") and now < record["deadline"])
+
+
 @router.post("/check-in")
 def check_in(payload: CheckIn, request: Request, response: Response):
     accounts.limit(request, "drive-inspect", 1600, 60)
     with store.db() as connection:
         _, row = find_invite(connection, payload.code)
-    checkin_device(request, response)
-    status = drive_state(row[3], row[4])
+        device = checkin_device(request, response)
+        status = drive_state(row[3], row[4])
+        fair = full_duration(json.loads(row[5]))
+        setup_opens = row[3] - SETUP_LEAD if fair and proctoring.enabled() else row[3]
+        resumable = False
+        if fair and status == "closed" and row[8]:
+            saved = connection.execute(store.sql("SELECT data FROM sessions WHERE id = ?"), (row[8],)).fetchone()
+            resumable = bool(saved and can_resume(json.loads(saved[0]), device, time.time()))
     training = row[9] is not None
     user = accounts.current(request) if training else None
     identified = not training or bool(training_identity(user, row[10], row[11]))
     return {"name": row[2], "opens": row[3], "closes": row[4], "status": status,
             "candidate": json.loads(row[6])["name"] if status == "open" and identified else None,
             "started": bool(row[8]) if status == "open" and identified else False,
+            "full_duration": fair, "setup_opens": setup_opens, "can_resume": resumable,
+            "early_setup": setup_opens <= time.time() < row[3],
             "training": training, "signed_in": bool(user), "can_start": identified}
 
 
@@ -486,9 +508,12 @@ def redeem(payload, request, response, initialize):
     with store.db() as connection:
         code, row = find_invite(connection, payload.code)
         drive_id, workspace_id, title, opens, closes, challenges, candidate, challenge_id, existing, member_id, email, demo = row
-        if time.time() < opens:
+        pool = json.loads(challenges)
+        fair = full_duration(pool)
+        now = time.time()
+        if now < opens and not (fair and proctoring.enabled() and now >= opens - SETUP_LEAD):
             raise HTTPException(403, "Check-in has not opened yet.")
-        if time.time() >= closes:
+        if now >= closes and not (fair and existing):
             raise HTTPException(410, "This placement drive has closed.")
         if member_id:
             if not user:
@@ -503,7 +528,7 @@ def redeem(payload, request, response, initialize):
                 raise HTTPException(403, "This training invitation belongs to a different account.")
         device = checkin_device(request, response)
         if not existing:
-            challenge = json.loads(challenges)[challenge_id]
+            challenge = pool[challenge_id]
             record = initialize(challenge, json.loads(candidate)["name"])
             record["scoring_version"] = challenge.get("scoring_version", 1)
             from . import provider_settings
@@ -512,10 +537,16 @@ def redeem(payload, request, response, initialize):
             previous = connection.execute(store.sql("SELECT original FROM retests WHERE drive_id=?"), (drive_id,)).fetchone()
             if previous:
                 record["retest_of"] = previous[0]
-            record["deadline"] = min(record["deadline"], closes)
             if record.get("proctor"):
-                record["proctor"]["window_closes"] = closes
                 record["deadline"] = closes
+                if fair:
+                    record["proctor"].update(start_opens=opens, start_closes=closes)
+                else:
+                    record["proctor"]["window_closes"] = closes
+            elif now < opens:
+                raise HTTPException(403, "Check-in has not opened yet.")
+            elif not fair:
+                record["deadline"] = min(record["deadline"], closes)
             if not member_id:
                 record["checkin_device"] = device
             if member_id:
@@ -536,6 +567,8 @@ def redeem(payload, request, response, initialize):
             existing = connection.execute(store.sql("SELECT session_id FROM drive_invites WHERE code = ?"), (code,)).fetchone()[0]
         saved = connection.execute(store.sql("SELECT data, revision FROM sessions WHERE id = ?"), (existing,)).fetchone()
         record = json.loads(saved[0])
+        if now >= closes and not can_resume(record, device, now):
+            raise HTTPException(410, "The start window has closed.")
         if record.get("checkin_device") == "unclaimed":
             record["checkin_device"] = device
             if record["stage"] != "setup" or not connection.execute(store.sql("""
@@ -564,7 +597,7 @@ def reinvite(connection, record, user, start):
         raise HTTPException(409, "The original invitation could not be located.")
     raw, parent, member, cohort, group = row
     candidate = json.loads(raw)
-    challenge = record["challenge"]
+    challenge = {key: value for key, value in record["challenge"].items() if key != "full_duration"}
     drive_id = record["decision"]["replacement"]
     title = "Retest · " + challenge["title"]
     end = start + 7 * 86400

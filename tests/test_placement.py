@@ -3,6 +3,7 @@ import os
 import tempfile
 import time
 import unittest
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
+from proctor_fixture import checks
 from api import accounts, store
 from api.catalog import TEMPLATES
 from api.main import app, initial
@@ -90,6 +92,7 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(self.owner.post(check).status_code, 409)
             self.assertEqual(verify.call_count, 2)
 
+    @patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"})
     def test_scheduled_check_in_atomic_resume_and_export(self):
         drive_id = self.make_drive()
         detail = self.owner.get("/v1/drives/" + drive_id).json()
@@ -101,7 +104,9 @@ class PlacementTests(unittest.TestCase):
         invite = {"code": code}
         candidate = self.client()
         self.assertIsNone(candidate.post("/v1/check-in", json=invite).json()["candidate"])
-        self.assertEqual(candidate.post("/v1/check-in/begin", json=invite).status_code, 403)
+        with patch("api.drives.time") as clock:
+            clock.time.return_value = detail["opens"] - 901
+            self.assertEqual(candidate.post("/v1/check-in/begin", json=invite).status_code, 403)
         qr = self.owner.post(f"/v1/drives/{drive_id}/invitations/qr", json={"origin": "https://proofloop.example", **invite})
         self.assertEqual(qr.status_code, 200, qr.text[:100] if not qr.is_success else "")
         self.assertTrue(qr.content.startswith(b"\x89PNG"))
@@ -124,7 +129,7 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(self.client().post("/v1/check-in/begin", json=invite).status_code, 403)
         session = records[0]["session"]
         self.assertEqual(session["deadline"], now + 300)
-        self.assertEqual(session["challenge"]["id"], roster[0]["challenge_id"])
+        self.assertEqual(session["challenge"]["id"], "")
         self.assertNotIn("reference", session["challenge"])
         self.assertTrue(all(case["id"] not in {"case-5", "case-6", "case-7", "case-8"} for case in session["challenge"]["cases"]))
         self.assertEqual(candidate.get("/v1/sessions/" + session["id"], headers={"X-Session-Key": records[0]["access"]}).status_code, 200)
@@ -139,6 +144,76 @@ class PlacementTests(unittest.TestCase):
         with store.db() as connection:
             connection.execute(store.sql("UPDATE drives SET closes = ? WHERE id = ?"), (now - 1, drive_id))
         self.assertEqual(candidate.post("/v1/check-in/begin", json=invite).status_code, 410)
+
+    @patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"})
+    def test_early_setup_keeps_task_private_and_late_start_gets_full_duration(self):
+        drive = self.owner.get("/v1/drives/" + self.make_drive()).json()
+        candidate, stranger = self.client(), self.client()
+        assignment = drive["roster"][0]
+        invite = {"code": assignment["code"]}
+        begin = "/v1/check-in/begin"
+        info = candidate.post("/v1/check-in", json=invite).json()
+        self.assertTrue(info["early_setup"])
+        self.assertEqual(info["setup_opens"], drive["opens"] - 900)
+        result = candidate.post(begin, json=invite).json()
+        session = result["session"]
+        self.assertEqual(session["stage"], "setup")
+        self.assertEqual(session["deadline"], drive["closes"])
+        self.assertNotIn(assignment["challenge_id"], str(result))
+        self.assertEqual((session["code"], session["revisions"], session["challenge"]["cases"]), ("", [], []))
+        path = "/v1/sessions/" + session["id"]
+        headers = {"X-Session-Key": result["access"]}
+        payload = dict(client=str(uuid.uuid4()), consent=True, camera=True, fullscreen=True,
+                       visible=True, lighting_ok=True, **checks())
+        ready = path + "/proctor/ready"
+        self.assertEqual(candidate.post(ready, headers=headers, json=payload).status_code, 403)
+        self.assertEqual(candidate.post(path + "/run", headers=headers).status_code, 423)
+        self.assertEqual(candidate.post(path + "/submit", headers=headers).status_code, 422)
+        self.assertNotIn(assignment["challenge_id"], candidate.get(path, headers=headers).text)
+        # A candidate who only prepared before the cutoff cannot start afterwards.
+        waiting = candidate.post(begin, json={"code": drive["roster"][1]["code"]}).json()
+        with patch("api.main.time") as clock:
+            clock.time.return_value = drive["closes"]
+            late = candidate.post("/v1/sessions/" + waiting["session"]["id"] + "/proctor/ready",
+                                  headers={"X-Session-Key": waiting["access"]}, json=payload).json()
+        self.assertEqual(late["session"]["completion_reason"], "not_started")
+        self.assertNotIn("pass", late)
+        self.assertEqual(late["session"]["challenge"]["id"], "")
+        start = drive["closes"] - 1
+        with patch("api.main.time") as clock:
+            clock.time.return_value = start
+            opened = candidate.post(ready, headers=headers, json=payload).json()["session"]
+        self.assertEqual(opened["challenge"]["id"], assignment["challenge_id"])
+        self.assertEqual(opened["started"], start)
+        self.assertEqual(opened["deadline"], start + opened["challenge"]["minutes"] * 60)
+        with patch("api.drives.time") as clock:
+            clock.time.return_value = drive["closes"]
+            self.assertTrue(candidate.post("/v1/check-in", json=invite).json()["can_resume"])
+            self.assertFalse(stranger.post("/v1/check-in", json=invite).json()["can_resume"])
+            self.assertEqual(stranger.post(begin, json=invite).status_code, 410)
+            self.assertEqual(candidate.post(begin, json={"code": drive["roster"][2]["code"]}).status_code, 410)
+            resumed = candidate.post(begin, json=invite).json()["session"]
+            self.assertEqual((resumed["id"], resumed["deadline"]), (session["id"], opened["deadline"]))
+            clock.time.return_value = opened["deadline"]
+            self.assertEqual(candidate.post(begin, json=invite).status_code, 410)
+
+    @patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "0"})
+    def test_short_start_window_without_proctoring_does_not_allow_early_access(self):
+        opens = int(time.time()) + 300
+        result = self.owner.post("/v1/drives", data={"name": "Intake", "opens": iso(opens),
+                                 "closes": iso(opens + 60), "challenge_ids": ["retry-scheduler"]},
+                                 files={"file": xlsx([("Guest", "guest@example.test", "", "")])})
+        self.assertEqual(result.status_code, 201, result.text)
+        drive = self.owner.get("/v1/drives/" + result.json()["id"]).json()
+        invite = {"code": drive["roster"][0]["code"]}
+        guest = self.client()
+        self.assertFalse(guest.post("/v1/check-in", json=invite).json()["early_setup"])
+        self.assertEqual(guest.post("/v1/check-in/begin", json=invite).status_code, 403)
+        with store.db() as db:
+            db.execute(store.sql("UPDATE drives SET opens = ?, closes = ? WHERE id = ?"),
+                       (opens - 310, opens - 250, drive["id"]))
+        started = guest.post("/v1/check-in/begin", json=invite).json()["session"]
+        self.assertEqual(started["deadline"] - started["started"], 1200)
 
     @patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"})
     def test_setup_transfer_revokes_old_browser_and_keeps_the_same_attempt(self):
@@ -279,6 +354,8 @@ class PlacementTests(unittest.TestCase):
         start = "/v1/candidate/challenges/retry-scheduler"
         with ThreadPoolExecutor(max_workers=3) as pool:
             attempts = list(pool.map(lambda _: browser.post(start).json(), range(3)))
+        self.assertTrue(all(item["session"]["practice"] and "proctor" not in item["session"] for item in attempts))
+        self.assertTrue(browser.get("/v1/candidate").json()["attempts"][0]["practice"])
         ids = {item["session"]["id"] for item in attempts}
         self.assertEqual(len(ids), 1)
         sid, = ids

@@ -65,7 +65,16 @@ def rule_levels(initial, followup):
 
 
 def rubric_score(record, use_laya=True):
+    reasons = {}
     if record.get("scoring_version", 1) == rules.VERSION:
+        from . import grounding
+        challenge = record["challenge"]
+        def evaluate(turn):
+            return grounding.followup(challenge, turn)
+        initial, followup = rules.select(record["turns"], evaluate)
+        levels, reasons = grounding.quality(challenge, initial.get("prompt", ""))
+        levels.update(evaluate(followup or {"prompt": ""}))
+    elif record.get("scoring_version") == 2:
         initial, followup = rules.select(record["turns"])
         levels = {**rules.build_levels(initial.get("prompt", "")),
                   **rules.improvement_levels(followup or {"prompt": ""})}
@@ -91,7 +100,7 @@ def rubric_score(record, use_laya=True):
         maximum = 5 if improvement else 10
         case = next(iter(turn.get("evidence", [])), {})
         rows.append({"id": key, "label": row["label"], "points": level * maximum / 2, "maximum": maximum,
-                     "reason": row["anchors"][level], "evidence": (turn.get("prompt") or "")[:500],
+                     "reason": reasons.get(key, row["anchors"][level]), "evidence": (turn.get("prompt") or "")[:500],
                      "turn_id": turn.get("id"), "stage": turn_stage(turn) if turn else None,
                      "case_name": case.get("name"), "run_id": case.get("run_id"), "revision_id": case.get("revision_id"),
                      "source": "Rule-based" if turn else "No evidence",
@@ -181,7 +190,7 @@ def export(records):
         points = ([None] * 5 if status == "Disqualified" else [result[k] for k in ("quality", "improvement", "build", "debug", "total")])
         proctor = record.get("proctor") or {}
         reviews = review_counts(record)
-        confirmed = status == "Graded" and not review_required(record) and not excluded(record)
+        confirmed = not record.get("practice") and status == "Graded" and not review_required(record) and not excluded(record)
         decision = record.get("decision", {})
         scores.append([record["candidate"], record["challenge"]["title"], record["stage"], *points,
                        metrics["total"], record["challenge"]["budget"], record["synthetic"], result["laya"],
@@ -192,7 +201,7 @@ def export(records):
                        reporting_label.get(report.get("source")), report.get("group_name"), report.get("round_name"),
                        record["id"], reviews["pending_reviews"], reviews["escalations"], reviews["phone_review"],
                        sum(row["review"] for row in result["rubric"]),
-                       decision["action"].title() if excluded(record) else "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
+                       "Unverified practice" if record.get("practice") else decision["action"].title() if excluded(record) else "Confirmed" if confirmed else "Review pending" if status == "Graded" else status,
                        result["total"] if confirmed else None, decision.get("action"), decision.get("reason"),
                        decision.get("replacement"), record.get("retest_of"), result["version"]])
         for turn in record["turns"]:

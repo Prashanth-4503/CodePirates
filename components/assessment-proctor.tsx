@@ -534,6 +534,17 @@ export function AssessmentProctor({
   remaining: string;
 }) {
   const [dismissedIncident, dismissIncident] = useState("");
+  const [opened, setOpened] = useState(0);
+  const opens = status.start_opens ?? 0;
+  const waiting = opens > Math.max(opened, status.server_now ?? 0);
+  useEffect(() => {
+    if (!waiting || !status.server_now) return;
+    const timer = window.setTimeout(() => setOpened(opens), (opens - status.server_now) * 1000);
+    return () => window.clearTimeout(timer);
+  }, [opens, status.server_now, waiting]);
+  const localTime = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, {
+    day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  });
   const checking = proctor.guarded;
   const returns = Math.max(0, status.return_limit - status.exits);
   const setup = status.state === "setup";
@@ -569,8 +580,14 @@ export function AssessmentProctor({
             <span className="proctor-eyebrow"><ShieldCheck size={17} /> {setup ? "System check" : "Assessment paused"}</span>
             <h1>{setup ? "Get your setup ready" : "Return to the assessment"}</h1>
             <p>{setup
-              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. Your timer starts in full screen. The event closing time still applies."
+              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. Your timer starts in full screen."
               : proctor.notice || status.reason || "The timer continues. Confirm your camera and full-screen setup to resume."}</p>
+            {setup && status.window_closes && <p>All work stops at {localTime(status.window_closes)}, even if you start late.</p>}
+            {setup && opens > 0 && status.start_closes && (
+              <p role="status">{waiting ? `The assessment opens ${localTime(opens)}. ` : ""}
+                Start before {localTime(status.start_closes)} to get the full {status.minutes} minutes.
+              </p>
+            )}
             {!setup && <p role="timer" aria-label="Time remaining">{remaining} remaining</p>}
           </>
         ) : <strong><ShieldCheck size={16} /> Proctored · Silent incident recording on</strong>}
@@ -634,8 +651,8 @@ export function AssessmentProctor({
               <button className="studio-btn quiet" type="button" disabled={!proctor.consent || !!proctor.pending} onClick={proctor.enableCamera}>
                 <Camera size={16} /> {proctor.checks.camera ? "Reconnect devices" : "Check camera and mic"}
               </button>
-              <button className="studio-btn accent" type="button" disabled={!proctor.ready || timedOut || !!proctor.pending} onClick={proctor.enter}>
-                {setup ? <Check size={16} /> : <Expand size={16} />} {setup ? "Enter full screen and start" : "Re-enter full screen"}
+              <button className="studio-btn accent" type="button" disabled={waiting || !proctor.ready || timedOut || !!proctor.pending} onClick={proctor.enter}>
+                {setup ? <Check size={16} /> : <Expand size={16} />} {waiting ? "Waiting for opening" : setup ? "Enter full screen and start" : "Re-enter full screen"}
               </button>
               {proctor.pending && <DoodleLoading label={proctor.pending} />}
             </div>

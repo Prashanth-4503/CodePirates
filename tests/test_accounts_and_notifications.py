@@ -225,8 +225,9 @@ class IdentityAndMailTests(unittest.TestCase):
         drive_id = drive.json()["id"]
         invitation = next(row for row in self.jobs() if row[0] == "assessment_invite")
         self.assertEqual(invitation[3], opens - 900)
-        self.assertEqual(next(row for row in self.jobs() if row[0] == "evaluator_summary")[3], closes)
+        self.assertEqual(next(row for row in self.jobs() if row[0] == "evaluator_summary")[3], closes + 20 * 60)
         email = notifications.render(invitation[0], invitation[2])
+        self.assertIn("Start before", email["text"])
         self.assertIn("Engineering &amp; QA", email["html"])
         self.assertIn("&lt;Candidate&gt;", email["html"])
         self.assertIn("/join#code=", email["text"])

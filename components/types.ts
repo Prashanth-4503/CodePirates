@@ -108,6 +108,11 @@ export type SessionEvent = {
   milliseconds?: number;
 };
 export type ProctorStatus = {
+  window_closes?: number | null;
+  start_opens?: number;
+  start_closes?: number;
+  server_now?: number;
+  minutes?: number;
   state: "setup" | "active" | "paused" | "disqualified";
   exits: number;
   flags: number;
@@ -145,6 +150,7 @@ export type Summary = {
   deadline: number;
   started: number;
   synthetic: boolean;
+  practice?: boolean;
   score: Score;
   used: number;
   saved: number;
@@ -355,7 +361,7 @@ export async function request<T>(
 
 export async function requestWhenReady<T>(
   path: string,
-  options?: Parameters<typeof request>[1] & { retryUntil?: number; onCapacityWait?: () => void },
+  options?: Parameters<typeof request>[1] & { retryUntil?: number; onCapacityWait?: () => void; latestPass?: () => string },
 ) {
   // Only these candidate writes are deduplicated by the API. A generic 503
   // can arrive after a write ran, unlike the proxy's explicit startup signal.
@@ -363,13 +369,13 @@ export async function requestWhenReady<T>(
   const data = options?.data;
   const canRetry = method === "GET" || method === "HEAD" || (
     method === "POST" &&
-    /^\/sessions\/[^/?]+\/(prompt|submit)(?:\?|$)/.test(path) &&
+    /^\/sessions\/[^/?]+\/(prompt|submit|run)(?:\?|$)/.test(path) &&
     data !== null && typeof data === "object" && "request_id" in data &&
     typeof data.request_id === "string" && data.request_id.trim() !== ""
   );
   for (let attempt = 0; ; attempt++) {
     try {
-      return await request<T>(path, options);
+      return await request<T>(path, options?.latestPass ? { ...options, proctor: options.latestPass() } : options);
     } catch (error) {
       if (!canRetry || !(error instanceof RequestError) || !error.retryAfter) throw error;
       const capacityWait = method === "POST" && path.endsWith("/prompt") &&
@@ -377,7 +383,7 @@ export async function requestWhenReady<T>(
       if (!capacityWait && (error.status !== 503 || attempt >= 8)) throw error;
       if (options?.retryUntil !== undefined &&
           performance.now() + (error.retryAfter + 1) * 1000 >= options.retryUntil) throw error;
-      if (capacityWait) options?.onCapacityWait?.();
+      if (capacityWait || path.endsWith("/run")) options?.onCapacityWait?.();
       await waitForRetry(error.retryAfter, options?.signal);
     }
   }

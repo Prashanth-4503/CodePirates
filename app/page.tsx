@@ -20,6 +20,11 @@ import "./home.css";
 
 const questions = [
   {
+    title: "Can I practice without a camera?",
+    answer:
+      "Yes. Personal practice runs on the honor system. No camera, mic or room photos are required. Practice scores are for learning only. When an organization invites you to an assessment, use its check-in link for a separate, proctored attempt.",
+  },
+  {
     title: "Why assess how someone prompts AI?",
     answer:
       "A good prompt gives the assistant a problem it can act on and a result the developer can check. We look for clear constraints, useful examples, and follow-up prompts that respond to what actually happened.",
@@ -42,7 +47,7 @@ const questions = [
   {
     title: "Can an evaluator see why points were awarded?",
     answer:
-      "Yes. The scorecard connects rubric decisions to candidate prompts and test evidence. It flags uncertain prompt grades for a reviewer, who can adjust points and record the reason.",
+      "Yes. The scorecard connects rubric decisions to candidate prompts and test evidence. Scoring is automatic. Authorized evaluators can adjust rubric points with a recorded reason.",
   },
 ];
 
@@ -117,6 +122,7 @@ const footerLinks = [
   {
     heading: "Company",
     links: [
+      { label: "For teams", href: "/teams" },
       { label: "Hiring workspace", href: "/workspace" },
       { label: "Sign in", href: "/sign-in" },
       { label: "Candidate check-in", href: "/join" },
@@ -143,16 +149,15 @@ export default function LandingPage() {
                 developers work.
               </h1>
               <p className="home-hero-lede">
-                See how candidates prompt AI, test its code, and debug under a
-                real token budget.
+                Guide AI, test its code and repair a surprise bug. Practice camera-free or assess your team under a real token budget.
               </p>
               <div className="home-hero-actions">
-                <Link className="studio-btn accent" href="/sign-up">
-                  Create a candidate account{" "}
+                <Link className="studio-btn accent" href="/assessments">
+                  Start practicing{" "}
                   <ArrowUpRight size={17} aria-hidden="true" />
                 </Link>
-                <Link className="studio-btn quiet" href="/assessments">
-                  Try a sample assessment{" "}
+                <Link className="studio-btn quiet" href="/teams">
+                  For teams{" "}
                   <ArrowRight size={17} aria-hidden="true" />
                 </Link>
               </div>
@@ -218,8 +223,7 @@ export default function LandingPage() {
             <h2 id="scoring-heading">Scoring</h2>
             <p>
               See where the score came from. AI drafts code, a rubric grades
-              prompts, and tests run in an isolated sandbox. Uncertain grades go
-              to a human reviewer.
+              prompts, and tests run in an isolated sandbox. Token use is reported separately.
             </p>
           </div>
           <SampleScorecard />
@@ -256,8 +260,8 @@ export default function LandingPage() {
               </li>
             ))}
           </ol>
-          <Link className="home-text-link" href="/workspace">
-            Open hiring workspace <ArrowRight size={17} aria-hidden="true" />
+          <Link className="home-text-link" href="/teams#sample">
+            See an evaluator report <ArrowRight size={17} aria-hidden="true" />
           </Link>
         </section>
 
@@ -320,11 +324,10 @@ export default function LandingPage() {
             <div>
               <h2 id="final-heading">Run your first assessment</h2>
               <p>
-                Sign in to your hiring workspace to assign challenges and review
-                results.
+                Bring your next training cohort or placement drive to ProofLoop.
               </p>
-              <Link className="studio-btn accent" href="/workspace">
-                Open hiring workspace{" "}
+              <Link className="studio-btn accent" href="/teams#pilot">
+                Request a pilot{" "}
                 <ArrowUpRight size={17} aria-hidden="true" />
               </Link>
             </div>

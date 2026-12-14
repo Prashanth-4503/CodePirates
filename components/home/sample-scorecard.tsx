@@ -7,7 +7,7 @@ import {
 } from "./sample-assessment";
 
 export function SampleScorecard() {
-  const { score, rubricFlags, publicCases, hiddenCount, reviewer, regression } =
+  const { score, rubricFlags, publicCases, hiddenCount, verification, regression } =
     sampleAssessment;
   return (
     <div
@@ -86,13 +86,9 @@ export function SampleScorecard() {
       </article>
 
       <article className="home-score-tile">
-        <h3>Reviewer override</h3>
-        <p className="home-review-adjustment">
-          Prompt quality <b>{reviewer.draft}</b>
-          <ArrowRight size={15} aria-hidden="true" />
-          <b>{score[0].points}</b>
-        </p>
-        <p className="home-review-reason">{reviewer.reason}</p>
+        <h3>Prompt evidence</h3>
+        <p className="home-review-adjustment">Verification <b>10 / 10</b></p>
+        <p className="home-review-reason">{verification}</p>
       </article>
 
       <article className="home-score-tile">

@@ -1,0 +1,11 @@
+.practice-detail {
+  margin: 12px 16px;
+  color: var(--studio-muted);
+  font-size: 14px;
+}
+.dash-table .practice-change {
+  display: block;
+  font-weight: 600;
+  color: var(--studio-accent-dark);
+  font-variant-numeric: tabular-nums;
+}

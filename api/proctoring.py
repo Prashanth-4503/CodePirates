@@ -84,10 +84,22 @@ def status(record):
     return {"state": state["state"], "exits": state["exits"], "flags": state["flags"],
             "return_limit": RETURN_LIMIT, "flag_limit": FLAG_LIMIT,
             "reason": state.get("reason"), "retention_days": IMAGE_RETENTION_DAYS,
-            "last_incident": state.get("last_incident")}
+            "last_incident": state.get("last_incident"), "window_closes": state.get("window_closes"),
+            **({"start_opens": state["start_opens"], "start_closes": state["start_closes"],
+                "minutes": record["challenge"]["minutes"], "server_now": time.time()}
+               if state["state"] == "setup" and "start_opens" in state else {})}
+
+
+def check_start_window(record, now):
+    state = record["proctor"]
+    if now < state.get("start_opens", 0):
+        raise HTTPException(403, "The assessment has not opened. Keep this tab open and start when it opens.")
+    if now >= state.get("start_closes", float("inf")):
+        raise HTTPException(410, "The start window has closed.")
 
 
 def begin(record, client, now):
+    check_start_window(record, now)
     record["started"] = now
     record["deadline"] = min(now + record["challenge"]["minutes"] * 60,
                              record["proctor"].get("window_closes", float("inf")))
@@ -146,6 +158,7 @@ def decode_frame(data, max_side):
 
 
 def room_evidence(record, payload, now):
+    check_start_window(record, now)
     if not payload.room_checked:
         raise HTTPException(422, "Finish the room and desk checks.")
     photos = []
