@@ -4,18 +4,25 @@ import hmac
 import json
 import os
 import secrets
-import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import BoundedSemaphore
 from functools import lru_cache
 
 import redis
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
+
+from .recovery import RecoveryGate
 
 _local = secrets.token_bytes(32)
-_retry_at = 0.0
+_gate = RecoveryGate()
+_pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="redis")
+_slots = BoundedSemaphore(12)
+_LIFETIMES = {"reports": 60, "public": 120, "evidence": 900}
+_TIMEOUT = 0.25
 
 
 def enabled():
-    return bool(os.getenv("REDIS_URL")) and time.monotonic() >= _retry_at
+    return bool(os.getenv("REDIS_URL")) and _gate.available()
 
 
 @lru_cache(maxsize=4)
@@ -35,26 +42,55 @@ def address(kind, identity):
     return name, Fernet(base64.urlsafe_b64encode(hmac.digest(root, b"seal/" + digest, "sha256")))
 
 
-def exchange(kind, identity, value=None, ttl=0):
-    global _retry_at
-    if not enabled():
+def _execute(url, method, args):
+    return getattr(client(url), method)(*args)
+
+
+def _call(method, *args):
+    # DNS, TLS and pool waits can outlive the Redis socket timeout. Retain
+    # admission until the actual I/O finishes, even after our caller leaves.
+    if not _slots.acquire(blocking=False):
+        return None
+    ticket = _gate.enter()
+    if ticket is None:
+        _slots.release()
         return None
     try:
-        conn = client(os.environ["REDIS_URL"])
-        if kind == "ping":
-            return conn.ping()
+        future = _pool.submit(_execute, os.environ["REDIS_URL"], method, args)
+    except Exception:
+        _slots.release()
+        _gate.finish(ticket, False)
+        return None
+    future.add_done_callback(lambda _: _slots.release())
+    try:
+        result = future.result(timeout=_TIMEOUT)
+    except Exception:
+        _gate.finish(ticket, False)
+        return None
+    _gate.finish(ticket, True)
+    return result
+
+
+def exchange(kind, identity, value=None, ttl=0):
+    if not enabled():
+        return None
+    if kind == "ping":
+        return _call("ping")
+    try:
+        lifetime = _LIFETIMES[kind]
         name, cipher = address(kind, identity)
         if ttl:
             plain = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
             if len(plain) <= 1_000_000:
-                conn.set(name, cipher.encrypt(plain), ex=ttl)
-        else:
-            blob = conn.get(name)
-            if blob:
-                return json.loads(cipher.decrypt(blob))
-    except Exception:
-        # Cache transport, configuration and codec failures must never block a score.
-        _retry_at = time.monotonic() + 15
+                _call("set", name, cipher.encrypt(plain), min(ttl, lifetime))
+            return None
+        blob = _call("get", name)
+        if isinstance(blob, bytes) and len(blob) <= 1_334_000:
+            # Enforce expiry even after a Redis restore or accidental TTL removal.
+            return json.loads(cipher.decrypt(blob, ttl=lifetime))
+    except (InvalidToken, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        # A single damaged entry is a miss. The caller can replace it safely.
+        return None
     return None
 
 

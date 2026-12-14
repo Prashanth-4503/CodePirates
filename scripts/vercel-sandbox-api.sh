@@ -18,9 +18,16 @@ dependencies=$(sha256sum requirements.txt requirements-laya.txt)
 if [[ ! -f "$venv/proofloop-requirements" || "$(cat "$venv/proofloop-requirements")" != "$dependencies" ]]; then
   uv pip install --python "$venv/bin/python" --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu
   uv pip install --python "$venv/bin/python" -r requirements.txt -r requirements-laya.txt
-  "$venv/bin/python" -m api.preload
+  PROOFLOOP_PRELOAD=vocab "$venv/bin/python" -m api.preload
   printf '%s\n' "$dependencies" > "$venv/proofloop-requirements"
 fi
+# A missing or interrupted checkpoint download must not hold up candidate access.
+(
+  export PROOFLOOP_PRELOAD=model
+  if ! HF_HUB_OFFLINE=1 "$venv/bin/python" -m api.preload; then
+    until HF_HUB_OFFLINE=0 "$venv/bin/python" -m api.preload; do sleep 60; done
+  fi
+) &
 export HF_HUB_OFFLINE=1
 
 # Install in the persistent volume. Fall back to the original isolated backend
@@ -38,10 +45,12 @@ if [[ -z "${REDIS_URL:-}" ]]; then
   export REDIS_URL="unix://$cache_dir/redis.sock"
   # Private, memory-only socket. Installation and restarts never delay API boot.
   (
-    if ! test -x "$CACHE_BINARY"; then
-      "$venv/bin/python" -c "import zstandard" 2>/dev/null || uv pip install --python "$venv/bin/python" zstandard==0.25.0
-      "$venv/bin/python" scripts/sandbox-redis.py
-    fi
+    until test -x "$CACHE_BINARY"; do
+      if "$venv/bin/python" -c "import zstandard" 2>/dev/null || uv pip install --python "$venv/bin/python" zstandard==0.25.0; then
+        "$venv/bin/python" scripts/sandbox-redis.py && break
+      fi
+      sleep 60
+    done
     while true; do
       env -i PATH="$PATH" "$CACHE_BINARY" --port 0 --unixsocket "$cache_dir/redis.sock" --unixsocketperm 700 \
         --dir "$cache_dir" --maxmemory 64mb --maxmemory-policy allkeys-lru --save "" --appendonly no || true

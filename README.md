@@ -229,4 +229,8 @@ Compose provides a private memory-only Redis. The hosted API can start a pinned 
 * Authorized terminal scorecard lists use a 60-second encrypted cache. Each request checks workspace role and the current record IDs, revisions and grouping in SQL first. Exports always read the database.
 * Local evidence checks reuse identical inputs for 15 minutes within the same workspace or independent attempt. Redis keys are HMACs. Values use authenticated encryption. A cache failure triggers a short bypass and ordinary processing continues.
 
+Each API process admits up to 12 Redis operations. Excess requests bypass Redis immediately. Each call waits at most 250 ms for I/O, including connection setup. Timeouts and transport failures pause requests for 2 seconds, doubling up to 60 seconds. One probe per process can resume service. Corrupt or expired ciphertext affects only the corresponding entry.
+
+Operations → Assessment services shows the current API process and database-wide submission and rubric queue counts. Laya starts on demand. A failed prediction stops the worker and pauses restarts for 5 to 60 seconds. Background evidence jobs get three attempts and yield to submissions. With assessment workers enabled, the published score is available independently of these checks. A persistent backlog warrants checking checkpoint availability, memory pressure and worker logs. Redis bypass increases database and runner load, so rehearse peak traffic with caching disabled as well.
+
 Use `GET /health` on the API to check the cache state. Run integration tests with REDIS_URL set to a disposable Redis instance.

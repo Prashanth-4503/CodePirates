@@ -26,6 +26,12 @@ export type Dashboard = {
   assessments: AssessmentDay[];
   generated_at: number;
   database: "postgres" | "sqlite";
+  services?: {
+    redis: "ready" | "off" | "bypassed";
+    laya: "idle" | "starting" | "ready" | "stopped" | "recovering";
+    rubric_jobs: number;
+    submissions: number;
+  };
   mail_mode: "live" | "test" | "disabled";
   mail: { pending: number; sent: number; failed: number; skipped: number };
   audit: { action: string; workspace: string; occurred: number }[];
@@ -143,6 +149,24 @@ export function OperationsOverview({ dashboard, openWorkspaces }: { dashboard: D
           </article>
         ))}
       </div>
+      {dashboard.services && <section className="ops-card" aria-labelledby="ops-service-title">
+        <div className="ops-card-heading">
+          <div><h2 id="ops-service-title">Assessment services</h2>
+            <p>Service state on this API instance · Outstanding jobs across all workers</p></div>
+          <Database size={18} aria-hidden="true" />
+        </div>
+        <dl className="ops-services">
+          <div><dt>Redis cache</dt><dd data-alert={dashboard.services.redis === "bypassed"}>
+            {{ready: "Connected", off: "Off", bypassed: "Bypassed"}[dashboard.services.redis]}</dd></div>
+          <div><dt>Laya worker</dt><dd data-alert={["stopped", "recovering"].includes(dashboard.services.laya)}>
+            {{ready: "Ready", idle: "On demand", starting: "Starting", stopped: "Restart on demand", recovering: "Retry pending"}[dashboard.services.laya]}</dd></div>
+          <div><dt>Submissions</dt><dd>{number.format(dashboard.services.submissions)}</dd></div>
+          <div><dt>Evidence checks</dt><dd>{number.format(dashboard.services.rubric_jobs)}</dd></div>
+        </dl>
+        {dashboard.services.redis === "bypassed" && <p className="ops-meta">Repeated requests may take longer. The API will retry Redis automatically.</p>}
+        {["stopped", "recovering"].includes(dashboard.services.laya) &&
+          <p className="ops-meta">Laya checks are delayed. Automatic scoring continues.</p>}
+      </section>}
       <div className="ops-overview-grid">
         <AssessmentChart days={dashboard.assessments} />
         <section className="ops-card ops-breakdown" aria-labelledby="ops-client-status">

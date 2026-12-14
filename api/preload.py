@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import tempfile
 from pathlib import Path
 
@@ -39,14 +40,21 @@ def preload_vocab():
     Path(temporary.name).replace(path)
 
 
-if MODEL.startswith("openai/gpt-oss"):
+if os.getenv("PROOFLOOP_PRELOAD") != "model" and MODEL.startswith("openai/gpt-oss"):
     try:
         preload_vocab()
     except (httpx.HTTPError, OSError, ValueError, KeyError) as error:
         logging.getLogger(__name__).warning("GPT-OSS vocabulary could not be prepared (%s)", type(error).__name__)
     tokenizer()
-if not Path(model_reference()).exists():
+if os.getenv("PROOFLOOP_PRELOAD") != "vocab" and not Path(model_reference()).exists():
     # Warming the disk cache should not allocate model tensors during API startup.
-    snapshot_download(model_reference(), revision=REVISION if model_reference() == "convaiinnovations/laya" else None, allow_patterns=[
+    snapshot = snapshot_download(model_reference(), revision=REVISION if model_reference() == "convaiinnovations/laya" else None, allow_patterns=[
         "rl_agent_config.json", "model.safetensors", "tokenizer/*", "encoder/*",
     ])
+    # Offline snapshot lookup can succeed after only part of a download.
+    if model_reference() == "convaiinnovations/laya":
+        for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json",
+                     "tokenizer/tokenizer_config.json", "encoder/config.json"):
+            path = Path(snapshot) / name
+            if not path.is_file() or not path.stat().st_size:
+                raise OSError(f"Incomplete Laya checkpoint, missing {name}")

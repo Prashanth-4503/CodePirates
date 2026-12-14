@@ -6,7 +6,7 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import accounts, circuit_management, notifications, operations_metrics, staff, store
+from . import accounts, cache, intelligence, circuit_management, notifications, operations_metrics, staff, store
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
 router = APIRouter(prefix="/v1/operations")
@@ -111,6 +111,10 @@ def dashboard(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     now = int(time.time())
     with store.db() as connection:
+        jobs = dict(connection.execute("""
+            SELECT kind, COUNT(*) FROM assessment_jobs
+            WHERE kind IN ('rubric', 'submission') GROUP BY kind
+        """).fetchall())
         clients = operations_metrics.workspace_totals(connection, now)
         users = operations_metrics.account_totals(connection)
         assessment_activity = operations_metrics.assessment_activity(connection, now)
@@ -128,6 +132,8 @@ def dashboard(request: Request, response: Response):
         "users": users,
         "assessments": assessment_activity,
         "generated_at": now,
+        "services": {"redis": cache.status(), "laya": intelligence.laya_status(),
+                     "rubric_jobs": jobs.get("rubric", 0), "submissions": jobs.get("submission", 0)},
         "mail_mode": notifications.mail_mode(),
         "mail": {status: mail.get(status, 0) for status in ("pending", "sent", "failed", "skipped")},
         "database": "postgres" if store.DATABASE_URL else "sqlite",

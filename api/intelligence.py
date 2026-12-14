@@ -1,4 +1,6 @@
 import atexit
+from contextlib import suppress
+
 import time
 import difflib
 import json
@@ -18,6 +20,8 @@ import httpx
 from openai_harmony import (
     Conversation, HarmonyEncodingName, Message, ReasoningEffort, Role, SystemContent, load_harmony_encoding,
 )
+
+from .recovery import RecoveryGate
 
 MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 SYSTEM = """You are the coding assistant in a timed assessment. Use only the public problem and supplied public feedback.
@@ -298,50 +302,97 @@ def generate(messages, key, maximum, model=None):
 
 _laya_slot = BoundedSemaphore(1)
 _laya_process = None
+_laya_gate = RecoveryGate(delay=5, maximum=60)
+_laya_ready = False
+
+
+def laya_status():
+    if not _laya_gate.available():
+        return "recovering"
+    child = _laya_process
+    if child is None:
+        return "idle"
+    if child.poll() is not None:
+        return "stopped"
+    return "ready" if _laya_ready else "starting"
 
 
 def _stop_laya():
-    global _laya_process
+    global _laya_process, _laya_ready
     process, _laya_process = _laya_process, None
+    _laya_ready = False
     if process is not None:
-        process.kill()
-        process.wait()
-        process.stdin.close()
-        process.stdout.close()
+        try:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            logging.getLogger(__name__).warning("Laya process cleanup failed")
+        finally:
+            for pipe in (process.stdin, process.stdout):
+                with suppress(OSError, ValueError):
+                    pipe.close()
 
 
 atexit.register(_stop_laya)
 
 
+def _check_reply(result, questions):
+    if not isinstance(result, dict) or result.keys() != questions.keys():
+        raise ValueError("Incomplete Laya response")
+    for key, answer in result.items():
+        expected = questions[key]["criteria"]
+        probs = answer.get("probabilities") if isinstance(answer, dict) else None
+        if not isinstance(probs, dict) or probs.keys() != expected.keys():
+            raise ValueError("Unexpected Laya options")
+        choice = answer.get("choice")
+        if (not isinstance(choice, str) or choice not in probs or
+                any(type(v) not in (int, float) or not 0 <= v <= 1 for v in probs.values()) or
+                abs(sum(probs.values()) - 1) > .002 or probs[choice] != max(probs.values())):
+            raise ValueError("Invalid Laya probabilities")
+    return result
+
+
 def laya_predict(state, questions, *, wait=2, timeout=55):
-    # Keep weights warm, with just one in-flight request per line-oriented child.
-    # Never reuse a pipe after a timeout, failed write or invalid reply.
-    global _laya_process
+    global _laya_process, _laya_ready
     if not _laya_slot.acquire(timeout=wait):
         raise TimeoutError("The local grader is busy.")
     try:
-        if _laya_process is None or _laya_process.poll() is not None:
-            _stop_laya()
-            env = {name: os.environ[name] for name in (
-                "PATH", "HOME", "SYSTEMROOT", "TMPDIR", "XDG_CACHE_HOME",
-                "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "LAYA_MODEL") if name in os.environ}
-            _laya_process = subprocess.Popen(
-                [sys.executable, "-m", "api.laya_worker"], env={**env, "OMP_NUM_THREADS": "1"},
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        child = _laya_process
-        watchdog = Timer(timeout, child.kill)
-        watchdog.daemon = True
-        watchdog.start()
+        ticket = _laya_gate.enter()
+        if ticket is None:
+            raise TimeoutError("The local grader is recovering.")
+        success = False
         try:
-            child.stdin.write(json.dumps([state, questions]) + "\n")
-            child.stdin.flush()
-            return json.loads(child.stdout.readline())
+            if _laya_process is None or _laya_process.poll() is not None:
+                _stop_laya()
+                env = {name: os.environ[name] for name in (
+                    "PATH", "HOME", "SYSTEMROOT", "TMPDIR", "XDG_CACHE_HOME",
+                    "HF_HOME", "HF_HUB_CACHE", "LAYA_MODEL") if name in os.environ}
+                _laya_process = subprocess.Popen(
+                    [sys.executable, "-m", "api.laya_worker"],
+                    env={**env, "OMP_NUM_THREADS": "1", "HF_HUB_OFFLINE": "1"},
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            child = _laya_process
+            watchdog = Timer(timeout, child.kill)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                child.stdin.write(json.dumps([state, questions]) + "\n")
+                child.stdin.flush()
+                line = child.stdout.readline(65536)
+                if not line.endswith("\n"):
+                    raise ValueError("Missing or oversized Laya reply")
+                result = _check_reply(json.loads(line), questions)
+                _laya_ready = True
+                success = True
+                return result
+            finally:
+                watchdog.cancel()
+                watchdog.join()
         finally:
-            watchdog.cancel()
-            watchdog.join()
-    except Exception:
-        _stop_laya()
-        raise
+            _laya_gate.finish(ticket, success)
+            if not success:
+                _stop_laya()
     finally:
         _laya_slot.release()
 
@@ -362,6 +413,11 @@ def laya_scores(challenge, initial, followup, *, scope=None):
         identity = [scope, os.getenv("LAYA_MODEL") or REVISION, text, questions]
         try:
             result = cache.exchange("evidence", identity) if scope else None
+            if result is not None:
+                try:
+                    _check_reply(result, questions)
+                except ValueError:
+                    result = None
             if result is None:
                 result = laya_predict(text, questions)
                 if scope and all(laya_checks.interpret(result.get(k)) for k in keys):

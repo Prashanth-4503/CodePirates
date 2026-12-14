@@ -75,7 +75,7 @@ class ScoringChecks(unittest.TestCase):
             def get(self, key):
                 return self.data.get(key)
         storage = Memory()
-        with patch.dict(os.environ, REDIS_URL="redis://unused"), patch.object(cache, "_retry_at", 0), patch.object(cache, "client", return_value=storage):
+        with patch.dict(os.environ, REDIS_URL="redis://unused"), patch.object(cache, "_gate", cache.RecoveryGate()), patch.object(cache, "client", return_value=storage):
             cache.exchange("reports", ["a", 1], ["private"], ttl=60)
             self.assertNotIn("private", str(storage.data))
             self.assertIsNone(cache.exchange("reports", ["b", 1]))
@@ -83,4 +83,6 @@ class ScoringChecks(unittest.TestCase):
             self.assertEqual(cache.exchange("reports", ["a", 1]), ["private"])
             storage.data[next(iter(storage.data))] = b"corrupt"
             self.assertIsNone(cache.exchange("reports", ["a", 1]))
-            self.assertFalse(cache.enabled())
+            self.assertTrue(cache.enabled())
+            cache.exchange("reports", ["a", 1], ["repaired"], ttl=60)
+            self.assertEqual(cache.exchange("reports", ["a", 1]), ["repaired"])

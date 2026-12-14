@@ -715,7 +715,7 @@ def grade_submission(record, final, automatic=False):
         # The deterministic rubric produces the same points even if Laya is
         # unavailable. Run corroboration independently of candidate grading.
         defer = (bool(record["turns"]) and not record["synthetic"] and
-                 os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") != "0" and bool(queued_submission(record)))
+                 os.getenv("PROOFLOOP_ASSESSMENT_WORKER", "1") != "0")
         rubric, record["laya_status"] = grading.rubric_score(record, use_laya=not defer)
         if defer and not any(row["points"] * 2 == row["maximum"] for row in rubric):
             record["laya_status"] = "automatic"
@@ -743,7 +743,15 @@ def corroborate(record):
     job.update(owner=owner, until=time.time() + 130, attempts=job["attempts"] + 1)
     if not store.save_session(record):
         return
-    rows, status = grading.rubric_score(record)
+    try:
+        # A worker that crashed after claiming its third lease must not retry forever.
+        if job["attempts"] > 3:
+            rows, status = [], "unavailable"
+        else:
+            rows, status = grading.rubric_score(record)
+    except Exception as error:
+        logger.warning("Advisory grading failed (%s)", type(error).__name__)
+        rows, status = [], "unavailable"
     for _ in range(4):
         current = store.get("sessions", record["id"])
         if not current or current.get("rubric_job", {}).get("owner") != owner:
@@ -755,8 +763,8 @@ def corroborate(record):
             for published in current["graded_rubric"]:
                 check = checks.get(published["id"])
                 if check and published["source"] != "Evaluator" and published["points"] == check["points"] and published.get("turn_id") == check.get("turn_id"):
-                    for field in ("source", "calibration", "model_check", "review", "confidence", "laya_suggested_points", "review_reason"):
-                        published[field] = check[field]
+                    for field in ("calibration", "model_check", "review", "confidence", "laya_suggested_points", "review_reason"):
+                        published[field] = check.get(field)
             current["laya_status"] = status
             del current["rubric_job"]
             event(current, "Prompt rubric checked", source=status)
@@ -765,6 +773,8 @@ def corroborate(record):
 
 
 def process_due_assessments(kind):
+    if kind == "rubric" and intelligence.laya_status() == "recovering":
+        return 0
     keys = store.due_assessments(kind, time.time(), limit=1 if kind in ("submission", "rubric") else 128)
     # Optional model checks must yield CPU to synchronized submissions.
     if kind == "rubric" and keys and store.due_assessments("submission", time.time(), limit=1):

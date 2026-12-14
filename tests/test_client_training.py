@@ -131,6 +131,7 @@ class ClientTrainingTests(unittest.TestCase):
             self.assertEqual(len(dashboard["assessments"]), 14)
             self.assertEqual(sum(day["started"] for day in dashboard["assessments"]), 2)
             self.assertEqual(sum(day["completed"] for day in dashboard["assessments"]), 1)
+            self.assertEqual(set(dashboard["services"]), {"redis", "laya", "rubric_jobs", "submissions"})
             self.assertNotIn("owner@example.test", json.dumps(dashboard))
             self.assertEqual(operator.post("/v1/operations/logout").status_code, 204)
             self.assertEqual(operator.get("/v1/operations").status_code, 401)

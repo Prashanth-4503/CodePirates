@@ -292,3 +292,9 @@
   .ops-sections button { padding-inline: 7px; }
   .ops-workspaces .ops-card-heading .studio-btn { min-height: 37px; font-size: 12px; padding-inline: 8px; }
 }
+
+.ops-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 16px; margin: 0; }
+.ops-services dt { font-size: 13px; color: var(--studio-muted); }
+.ops-services dd { margin: 5px 0 0; font: 600 18px/1.25 var(--font-display); }
+.ops-services dd[data-alert=true] { color: #91520c; }
+.ops-services ~ .ops-meta { margin-top: 12px; }
