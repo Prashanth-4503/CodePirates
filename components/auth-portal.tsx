@@ -6,12 +6,12 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
-  CalendarDays,
   CodeXml,
   ScanLine,
   ShieldCheck,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { PortalBuddy } from "./portal-buddy";
 import { Logo } from "./identity";
 import { DoodleLoading } from "./doodle-loading";
 import { ErrorBox } from "./ui";
@@ -225,6 +225,7 @@ export function AuthPortal({
           </Link>
         </header>
         <section className="portal-form">
+          <PortalBuddy checkIn={join} />
           <div className="portal-icon">
             {join ? <ScanLine size={23} /> : <ShieldCheck size={23} />}
           </div>
@@ -488,9 +489,7 @@ export function AuthPortal({
           alt=""
           unoptimized
         />
-        <span className="portal-art-icon">
-          {join ? <ScanLine size={36} /> : <CalendarDays size={36} />}
-        </span>
+        <PortalBuddy checkIn={join} />
         <div className="portal-art-text">
           <h2>
             {join

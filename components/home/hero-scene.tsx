@@ -23,8 +23,8 @@ const objects: HeroObjectConfig[] = [
   },
   {
     id: "buddy",
-    size: 140,
-    anchor: [10.4, 53],
+    size: 168,
+    anchor: [15, 53],
     depth: 1,
     rotation: 2,
     delay: -5.1,
@@ -48,7 +48,7 @@ const objects: HeroObjectConfig[] = [
   {
     id: "bubble",
     size: 150,
-    anchor: [89.4, 49],
+    anchor: [85, 49],
     depth: 1,
     rotation: 10,
     delay: -2.1,
@@ -56,7 +56,7 @@ const objects: HeroObjectConfig[] = [
   {
     id: "bug",
     size: 100,
-    anchor: [90.8, 81],
+    anchor: [91, 81],
     depth: 0.3,
     rotation: -16,
     delay: -4.5,
@@ -91,6 +91,27 @@ function HeroObject({ object }: { object: HeroObjectConfig }) {
       </div>
     </div>
   );
+}
+
+const trails = [
+  { side: "left", path: "M-25 31C38 27 34 99 102 126C218 173 321 11 350 83C390 182 38 258 65 194C89 139 258 247 215 320S14 317 59 388S307 358 291 414S161 471 152 513Q141 582 -24 573" },
+  { side: "right", path: "M394 588C257 599 198 542 234 492C298 407 382 450 326 465C251 483 50 402 144 301S351 370 318 308S82 268 66 180C49 89 175 159 228 113Q287 62 391 78" },
+  { side: "top", path: "M-22 72C87 53 91 4 132 31S120 103 115 60S271 16 329 51Q388 78 430 20" },
+  { side: "bottom", path: "M420 42C343 88 294 43 267 32S213 59 236 65S242 17 179 31S77 78 -20 40" },
+];
+
+function FlightPaths() {
+  return trails.map(({ side, path }) => (
+    <svg
+      key={side}
+      className={"home-trail home-trail-" + side}
+      viewBox={side === "left" || side === "right" ? "0 0 360 615" : "0 0 390 96"}
+      preserveAspectRatio="none"
+    >
+      <path d={path} />
+      <path className="home-trail-pulse" pathLength="1" d={path} />
+    </svg>
+  ));
 }
 
 export function HeroScene() {
@@ -197,6 +218,7 @@ export function HeroScene() {
 
   return (
     <div className="home-hero-art" ref={art} aria-hidden="true">
+      <FlightPaths />
       {objects.map((object) => (
         <HeroObject object={object} key={object.id} />
       ))}

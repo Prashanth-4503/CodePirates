@@ -3,10 +3,8 @@ import Link from "next/link";
 import {
   ArrowRight,
   ArrowUpRight,
-  BookOpen,
   Check,
   ChevronDown,
-  Flag,
   Heart,
 } from "lucide-react";
 import { Logo } from "../components/identity";
@@ -53,21 +51,24 @@ const questions = [
 
 const reasons = [
   {
+    sprite: "bubble",
     title: "Write a precise prompt",
     description:
       "Give the assistant a clear goal, the inputs, and a result you can check.",
   },
   {
+    sprite: "tile",
     title: "Check the edge cases",
     description:
       "Run the tests and look at boundary values before trusting the draft.",
   },
   {
+    sprite: "bug",
     title: "Explain the fix",
     description:
       "Trace the failure, describe what broke, and ask for a focused repair.",
   },
-];
+] as const;
 
 const driveSteps = [
   {
@@ -91,13 +92,15 @@ const driveSteps = [
 const practice = [
   {
     label: "PromptProof Labs",
-    icon: BookOpen,
+    art: "/labs/notebook.webp",
+    kind: "labs",
     description:
       "Read illustrated guides to better prompts, debugging, and token budgets.",
   },
   {
     label: "Prompt Circuit",
-    icon: Flag,
+    art: "/game/solstice/formula.webp",
+    kind: "circuit",
     description:
       "Take a solo practice lap or race a friend to find the better prompt.",
   },
@@ -146,7 +149,9 @@ export default function LandingPage() {
               <p className="home-eyebrow">AI-assisted coding assessments</p>
               <h1 id="hero-heading">
                 See how <br />
-                developers work.
+                developers <span className="home-handline">work.<svg viewBox="0 0 228 26" preserveAspectRatio="none" aria-hidden="true">
+                  <path pathLength="1" d="M5 18Q107 -1 222 12Q165 12 98 22" />
+                </svg></span>
               </h1>
               <p className="home-hero-lede">
                 Guide AI, test its code and repair a surprise bug. Practice camera-free or assess your team under a real token budget.
@@ -188,13 +193,13 @@ export default function LandingPage() {
             </p>
           </div>
           <ol className="home-reasons">
-            {reasons.map(({ title, description }, index) => (
+            {reasons.map(({ title, description, sprite }, index) => (
               <li
                 key={title}
                 data-home-reveal
                 style={{ animationDelay: index * 70 + "ms" }}
               >
-                <ProofSprite id="tile" />
+                <ProofSprite id={sprite} />
                 <h3>{title}</h3>
                 <p>{description}</p>
               </li>
@@ -273,25 +278,28 @@ export default function LandingPage() {
           <div className="home-practice" data-home-reveal>
             <div className="home-practice-intro">
               <p className="home-eyebrow">For candidates</p>
-              <h2 id="practice-heading">Get better at the work</h2>
+              <h2 id="practice-heading">Practice between assessments</h2>
               <p>Learn a technique, then put it to use in a prompt race.</p>
+              <Link className="home-text-link" href="/workspace?view=candidate">
+                Open candidate workspace <ArrowRight size={17} aria-hidden="true" />
+              </Link>
             </div>
-            {practice.map(({ label, icon: Icon, description }) => (
-              <article className="home-practice-feature" key={label}>
-                <span>
-                  <Icon size={19} aria-hidden="true" />
-                  <strong>{label}</strong>
-                </span>
+            {practice.map(({ label, kind, art, description }) => (
+              <article className="home-practice-feature" key={label} data-kind={kind}>
+                <div className="home-practice-art" aria-hidden="true">
+                  {kind === "circuit" && (
+                    <svg viewBox="0 0 260 116" fill="none">
+                      <path d="m9 74 74-31M14 91l64-27m87-34 77-28m-53 41 54-21m-72 43 54-20" />
+                      <path d="M213 69v26m-13-13h26m-185-60v15m-7-7h15" />
+                    </svg>
+                  )}
+                  <Image src={art} alt="" width={200} height={120} unoptimized />
+                </div>
+                <h3>{label}</h3>
                 <p>{description}</p>
               </article>
             ))}
           </div>
-          <Link
-            className="home-text-link home-practice-access"
-            href="/workspace?view=candidate"
-          >
-            Open candidate workspace <ArrowRight size={17} aria-hidden="true" />
-          </Link>
         </section>
 
         <section

@@ -314,15 +314,28 @@
   width: 710px;
   height: 327px;
 }
-.portal-art-icon {
-  color: var(--studio-ink);
-  background: var(--studio-lime);
-  width: 72px;
-  height: 72px;
-  display: grid;
-  place-items: center;
-  border-radius: 15px;
-  transform: rotate(-8deg);
+.portal-buddy {
+  width: auto;
+  height: clamp(72px, 13svh, 126px);
+  align-self: start;
+  color: var(--studio-lime);
+}
+.portal-form > .portal-buddy { display: none; }
+@media (max-width: 640px) {
+  .portal-form > .portal-buddy {
+    display: block;
+    height: 64px;
+    color: var(--studio-accent);
+    margin-bottom: 16px;
+  }
+  .portal-form > .portal-buddy + .portal-icon { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .buddy-wave { transform-origin: 81px 68px; animation: welcome-wave 1.25s ease-in-out .25s; }
+  @keyframes welcome-wave {
+    20%, 62% { transform: rotate(-17deg); }
+    40%, 82% { transform: rotate(4deg); }
+  }
 }
 .portal-art-text {
   max-width: 455px;
@@ -1136,13 +1149,9 @@
     max-height: 90%;
     object-fit: contain;
   }
-  .portal-invitation .portal-art-icon {
-    width: clamp(42px, 9svh, 72px);
-    height: clamp(42px, 9svh, 72px);
-  }
-  .portal-invitation .portal-art-icon svg {
-    width: 50%;
-    height: 50%;
+  .portal-invitation .portal-buddy {
+    justify-self: start;
+    height: clamp(42px, 11svh, 100px);
   }
   .portal-invitation .portal-art-text h2 {
     font-size: clamp(29px, min(4.8vw, 7svh), 69px);
@@ -1651,41 +1660,68 @@
 
 /* Assessment library */
 .assessment-library main { max-width: 1060px; padding-bottom: 72px; }
-.library-intro { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: 45px 0 34px; border-bottom: 1px solid #d9d8cf; }
-.library-back { font-size: .84rem; color: #55564d; text-decoration: none; }
-.library-intro h1 { font: 600 clamp(2.75rem, 7vw, 5.3rem)/.98 "Familjen Grotesk", sans-serif; letter-spacing: -.065em; margin: 20px 0 16px; }
-.library-intro p { color: #55564d; font-size: 1.08rem; line-height: 1.56; max-width: 33rem; margin: 0; }
-.library-intro img { width: min(22vw, 200px); height: auto; object-fit: contain; mix-blend-mode: multiply; }
-.library-list { margin-top: 34px; }
+.library-intro { display: flex; align-items: center; justify-content: space-between; gap: 2rem; padding: 34px 0 28px; border-bottom: 1px solid var(--studio-line); }
+.library-kicker { font: 500 12px var(--font-mono); text-transform: uppercase; letter-spacing: .08em; color: var(--studio-accent); }
+.library-intro h1 { font: 600 clamp(2rem, 8.9vw, 4.6rem)/.98 "Familjen Grotesk", sans-serif; letter-spacing: -.065em; margin: 12px 0 14px; }
+.library-intro p { color: var(--studio-muted); font-size: 1.08rem; line-height: 1.56; max-width: 33rem; margin: 0; }
+.library-intro img { width: min(25vw, 265px); height: auto; object-fit: contain; mix-blend-mode: multiply; }
+.library-list { margin-top: 26px; }
 .library-list > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
 .library-list h2 { font: 600 1.55rem/1.05 "Familjen Grotesk", sans-serif; letter-spacing: -.035em; margin: 0; }
 .library-list header a, .library-race a { display: inline-flex; align-items: center; gap: 6px; color: inherit; text-decoration: none; font-size: .9rem; }
 .library-list header a:hover, .library-race a:hover { text-decoration: underline; }
-.library-challenge { background: #fffef8; border: 1px solid #d9d8cf; border-radius: 13px; margin: 0 0 11px; overflow: hidden; }
-.library-challenge-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; padding: 20px; align-items: start; }
-.library-challenge-icon, .library-race > span { display: grid; place-items: center; width: 43px; height: 43px; border: 1px solid #d6d8b8; border-radius: 9px; background: #edf2d6; }
-.library-challenge h3 { margin: 0 0 6px; font: 600 1.28rem/1.1 "Familjen Grotesk", sans-serif; }
-.library-challenge p, .library-race p { margin: 0; color: #575951; line-height: 1.5; }
-.library-facts { display: flex; flex-wrap: wrap; gap: 8px 15px; margin-top: 14px; color: #50534a; }
-.library-facts span { display: inline-flex; align-items: center; gap: 5px; font-size: .8rem; }
-.library-start { background: #f3f3e9; padding: 16px 20px; border-top: 1px solid #d9d8cf; }
+.library-challenge { background: #fff; border: 1px solid var(--studio-line); border-radius: 13px; margin: 0 0 11px; overflow: hidden; }
+.library-challenge-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 22px; padding: 20px 24px; align-items: center; }
+.library-race > span { display: grid; place-items: center; width: 43px; height: 43px; border: 1px solid #d6d8b8; border-radius: 9px; background: #edf2d6; }
+.library-challenge h3 { margin: 0 0 6px; font: 600 1.4rem/1.1 "Familjen Grotesk", sans-serif; }
+.library-challenge p, .library-race p { margin: 0; color: var(--studio-muted); line-height: 1.5; }
+.library-facts { display: flex; flex-wrap: wrap; gap: 8px 15px; margin-top: 10px; color: var(--studio-muted); }
+.library-facts span { display: inline-flex; align-items: center; gap: 5px; font-size: .84rem; }
+.library-start { background: #f6f5ff; padding: 16px 20px; border-top: 1px solid var(--studio-line); }
 .library-start label, .library-start small { display: block; margin-bottom: 6px; }
 .library-start > div { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 7px; }
-.library-start input { min-width: 170px; max-width: 100%; border: 1px solid #b5b7a8; border-radius: 6px; background: #fffef8; padding: 8px; }
-.library-start small { color: #55564d; }
+.library-start input { min-width: 170px; max-width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; background: #fff; padding: 8px; }
+.library-start small { color: var(--studio-muted); }
 .library-cancel, .library-message button { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; }
 .library-start p[role="alert"] { color: #932f35; margin-top: 8px; }
-.library-race { display: flex; align-items: center; gap: 12px; padding: 14px 0; margin-top: 24px; border-top: 1px solid #d9d8cf; }
+.library-race { display: flex; align-items: center; gap: 12px; padding: 14px 0; margin-top: 24px; border-top: 1px solid var(--studio-line); }
 .library-race a { margin-left: auto; }
 .library-race p { font-size: .9rem; }
 @media (max-width: 660px) {
   .library-intro { padding: 26px 0; }
   .library-intro img { display: none; }
-  .library-challenge-main { grid-template-columns: auto minmax(0, 1fr); padding: 14px; }
-  .library-challenge-main > button { grid-column: 2; justify-self: start; }
+  .library-list > header { flex-wrap: wrap; gap: 8px; }
+  .library-list h2 { font-size: 1.24rem; }
+  .library-list header a { font-size: .85rem; color: var(--studio-accent); }
+  .library-start input { width: 100%; }
+  .library-facts { gap: 6px 12px; }
+  .library-challenge p { font-size: .94rem; }
+  .library-challenge-main { grid-template-columns: 44px minmax(0, 1fr); align-items: start; gap: 12px; padding: 16px; }
+  .library-challenge-main > button { grid-column: 1 / -1; width: 100%; }
   .library-race { flex-wrap: wrap; }
   .library-race a { margin-left: 55px; }
 }
+
+
+.challenge-sketch { display: block; width: min(100%, 72px); height: auto; flex: none; }
+.candidate-challenge > .challenge-sketch { width: 54px; }
+.candidate-challenge > div { flex: 1; min-width: 0; }
+.library-challenge, .candidate-challenge { overflow-wrap: anywhere; }
+.library-challenge:focus-within { border-color: var(--studio-accent); }
+@media (max-width: 760px) {
+  .candidate-challenge { display: grid; grid-template-columns: 42px minmax(0,1fr); align-items: start; }
+  .candidate-challenge > .challenge-sketch { width: 100%; }
+  .candidate-challenge > button { grid-column: 1/-1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .library-challenge { transition: border-color .2s, box-shadow .2s; }
+  .library-challenge:hover { border-color: #bdb8ed; box-shadow: 0 4px 18px #2820620a; }
+  .sketch-hand { transform-origin: 35px 36px; }
+  :is(.library-challenge, .candidate-challenge):is(:hover, :focus-within) .sketch-hand { animation: sketch-turn .85s ease-in-out; }
+  :is(.library-challenge, .candidate-challenge):is(:hover, :focus-within) :is(.sketch-coin, .sketch-rise) { animation: sketch-hop .55s ease-in-out; }
+}
+@keyframes sketch-turn { to { transform: rotate(1turn); } }
+@keyframes sketch-hop { 45% { transform: translateY(-4px); } }
 
 .portal-google {
   margin-top: 10px;

@@ -7,12 +7,13 @@ import {
   ArrowRight,
   ArrowUpRight,
   Clock3,
-  Code2,
+  CodeXml,
   Flag,
   ListChecks,
   Zap,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
+import { ChallengeSketch, challengeGoal } from "../../components/challenge-sketch";
 import { Logo } from "../../components/identity";
 import { DoodleLoading } from "../../components/doodle-loading";
 import { attemptPath } from "../../lib/workspace-routes";
@@ -106,12 +107,10 @@ export default function AssessmentLibrary() {
       <main className="studio-width">
         <section className="library-intro" aria-labelledby="library-title">
           <div>
-            <Link className="library-back" href="/">
-              ← Home
-            </Link>
+            <span className="library-kicker">Independent practice</span>
             <h1 id="library-title">Assessment library</h1>
             <p>
-              Practice with AI, run tests and repair a bug. No camera, microphone
+              Guide AI, test the code and repair a bug. No camera, microphone
               or full screen required.
             </p>
           </div>
@@ -128,7 +127,7 @@ export default function AssessmentLibrary() {
           <header>
             <h2 id="library-challenges">Practice challenges</h2>
             <Link href="/join">
-              Have an invite code? <ArrowUpRight size={14} />
+              Enter invite code <ArrowUpRight size={14} />
             </Link>
           </header>
           {loading && <DoodleLoading label="Loading challenges…" centered />}
@@ -155,14 +154,12 @@ export default function AssessmentLibrary() {
           {challenges.map((challenge) => (
             <article className="library-challenge" key={challenge.id}>
               <div className="library-challenge-main">
-                <span className="library-challenge-icon">
-                  <Code2 size={23} />
-                </span>
+                <ChallengeSketch id={challenge.id} />
                 <div>
-                  <h3>{challenge.title}</h3>
-                  <p>{selected === challenge.id ? challenge.description : challenge.description.split(/(?<=[.!?])\s+/)[0]}</p>
+                  <h3 id={`title-${challenge.id}`}>{challenge.title}</h3>
+                  <p>{selected === challenge.id ? challenge.description : challengeGoal(challenge)}</p>
                   <div className="library-facts">
-                    <span>{languageName(challenge.language)}</span>
+                    <span><CodeXml size={15} /> {languageName(challenge.language)}</span>
                     <span>
                       <Clock3 size={14} /> {challenge.minutes} min
                     </span>
@@ -178,6 +175,7 @@ export default function AssessmentLibrary() {
                   <button
                     type="button"
                     className="studio-btn accent"
+                    aria-describedby={`title-${challenge.id}`}
                     disabled={starting}
                     onClick={() => {
                       setSelected(challenge.id);

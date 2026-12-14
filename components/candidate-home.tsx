@@ -1,5 +1,6 @@
 "use client";
 
+import { ChallengeSketch, challengeGoal } from "./challenge-sketch";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -208,9 +209,10 @@ export function CandidateHome() {
               );
               return (
                 <article className="candidate-challenge" key={challenge.id}>
+                  <ChallengeSketch id={challenge.id} />
                   <div>
                     <h3>{challenge.title}</h3>
-                    <p>{challenge.description.split(/(?<=[.!?])\s+/)[0]}</p>
+                    <p>{challengeGoal(challenge)}</p>
                     <div className="candidate-challenge-meta">
                       <span>
                         <CodeXml size={15} />
