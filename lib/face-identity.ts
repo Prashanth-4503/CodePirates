@@ -153,3 +153,9 @@ export function nameMatches(registered: string, printed: string) {
   const found = expected.filter((word) => seen.has(word)).length;
   return found >= Math.min(2, expected.length);
 }
+
+/** Government IDs carry several printed words (name, document type, dates); a face alone has none. */
+export function idHasText(printed: string) {
+  const words = printed.match(/[A-Za-z]{3,}/g) ?? [];
+  return words.length >= 3;
+}

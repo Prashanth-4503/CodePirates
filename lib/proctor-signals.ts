@@ -38,6 +38,7 @@ const PERSON_AREA = 0.02;
 export function assessItems(detections: Detection[], width: number, height: number) {
   const frame = width * height;
   let phoneScore = 0;
+  let rawPhoneScore = 0;
   let book = false;
   let people = 0;
   for (const detection of detections) {
@@ -46,6 +47,7 @@ export function assessItems(detections: Detection[], width: number, height: numb
     const area = box.width * box.height / frame;
     for (const category of detection.categories) {
       const name = category.categoryName.toLowerCase();
+      if (name === "cell phone") rawPhoneScore = Math.max(rawPhoneScore, category.score);
       if (name === "cell phone" && category.score >= PHONE_SCORE && area >= PHONE_AREA) {
         phoneScore = Math.max(phoneScore, category.score);
       } else if (name === "book" && category.score >= ITEM_SCORE && area >= ITEM_AREA) {
@@ -55,7 +57,7 @@ export function assessItems(detections: Detection[], width: number, height: numb
       }
     }
   }
-  return { phone: phoneScore > 0, phoneScore, book, people };
+  return { phone: phoneScore > 0, phoneScore, rawPhoneScore, book, people };
 }
 
 type EpisodeOptions = {

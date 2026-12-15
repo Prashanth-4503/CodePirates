@@ -8,7 +8,7 @@ import { isDeveloperToolsShortcut, type SceneSignal } from "../lib/proctor-signa
 import { useProctorVision, type SignalDetails } from "./assessment-proctor-vision";
 import { microphoneTest, photoCanvas } from "../lib/room-check";
 import { monitorMicrophone, requestScreenShare, trackLive, watchTrack, type MicrophoneMonitor } from "../lib/proctor-devices";
-import { faceDistance, idPortrait, livenessChallenge, MISMATCH_DISTANCE, nameMatches, readFace, readFaces } from "../lib/face-identity";
+import { faceDistance, idHasText, idPortrait, livenessChallenge, MISMATCH_DISTANCE, nameMatches, readFace, readFaces } from "../lib/face-identity";
 import { DoodleLoading, CheckBuddy } from "./doodle-loading";
 import "./assessment-proctor.css";
 
@@ -610,12 +610,31 @@ export function useAssessmentProctor({
     transitioning.current = true;
     setError("");
     setIdentity(last => ({ ...last, idPhoto: undefined, distance: undefined, nameMatch: undefined }));
-    setPending("Checking your photo ID locally…");
     try {
+      if (!file) {
+        // Give the candidate time to raise the card after clicking, instead of capturing their face.
+        for (const count of [3, 2, 1]) {
+          setInstruction(`Hold your photo ID up to the camera, photo side facing it… ${count}`);
+          await new Promise(resolve => setTimeout(resolve, 1000));
+        }
+        setInstruction("");
+      }
+      setPending("Checking your photo ID locally…");
       const canvas = await photoCanvas(file ?? video.current);
-      const portrait = idPortrait(await readFaces(canvas, { detailed: true }));
+      const faces = await readFaces(canvas, { detailed: true });
+      const portrait = idPortrait(faces);
       if (!portrait) throw new Error("We couldn't find the photo on your ID. Hold it closer, photo side to the camera, without glare.");
+      if (faces.length >= 2) {
+        // Candidate and card in view: the card's portrait must be clearly the smaller face.
+        const area = (face: typeof portrait) => face.box.width * face.box.height;
+        const largest = Math.max(...faces.map(area));
+        if (area(portrait) > largest * 0.5) throw new Error("Only you and your ID should be in view. Hold the card closer to the camera.");
+      }
       const { text } = await scene.read.current(canvas);
+      // An ID always carries printed text. A selfie or a face without the card has none.
+      if (!idHasText(text)) {
+        throw new Error("We couldn't see an ID card, only a face. Hold your government photo ID close to the camera so its text is readable, or upload a photo of it.");
+      }
       setIdentity(last => ({
         ...last, idPhoto: jpegOf(canvas),
         distance: faceDistance(registered.current!, portrait.descriptor),
@@ -624,6 +643,7 @@ export function useAssessmentProctor({
     } catch (e) {
       setError((e as Error).message || "Could not read this ID. Try again.");
     } finally {
+      setInstruction("");
       transitioning.current = false;
       setPending("");
     }
@@ -846,6 +866,9 @@ export function AssessmentProctor({
     day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
   const checking = proctor.guarded;
+  // Staff-only diagnostic: add ?proctordebug=1 to the URL to see live detector output.
+  const [debugReadout] = useState(() => typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("proctordebug") === "1");
   const setup = status.state === "setup";
   const incident = status.last_incident;
   const showIncident = incident && incident.id !== dismissedIncident;
@@ -951,6 +974,7 @@ export function AssessmentProctor({
               {proctor.scene.phone && <li data-ok={false}>Phone detected · put it away</li>}
               {proctor.scene.material && <li>Possible reading material in view</li>}
               {proctor.scene.loading && <li>Preparing local camera checks…</li>}
+              {debugReadout && <li className="proctor-debug">Detector · phone {Math.round((proctor.scene.phoneScore ?? 0) * 100)}% · {proctor.scene.latency ?? "–"} ms/frame</li>}
               {proctor.scene.unavailable && <li>Checks unavailable · enable graphics acceleration, reconnect or try another browser</li>}
             </>
           )}

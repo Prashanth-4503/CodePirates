@@ -17,6 +17,8 @@ type Scene = {
   unavailable: boolean;
   /** Milliseconds the latest object pass took. */
   latency?: number;
+  /** Highest phone score in the latest frame, for the diagnostic readout. */
+  phoneScore?: number;
 };
 export type SignalDetails = { image?: string; confidence?: number; milliseconds?: number; observed_at?: number };
 const empty = { phone: false, material: false, loading: false, unavailable: false };
@@ -81,6 +83,7 @@ export function useProctorVision({
     let waiting = 2;
     let wasActive = false;
     let latency: number | undefined;
+    let phoneScore = 0;
     let lastFace = 0;
     let lastRead = Date.now();
     let timer: number | undefined;
@@ -107,11 +110,13 @@ export function useProctorVision({
           runningMode: "IMAGE", minDetectionConfidence: 0.6,
         })).catch(() => { failed = true; return undefined; });
         if (!alive) { faceModel?.close(); return; }
-        // Lower than the room-photo threshold: confirmation across frames removes one-frame noise.
-        itemModel = await createWithFallback((delegate) => ObjectDetector.createFromOptions(wasm, {
-          baseOptions: { modelAssetPath: modelRoot + "/models/items.tflite", delegate },
-          runningMode: "IMAGE", scoreThreshold: 0.4, maxResults: 16,
-        })).catch(() => { failed = true; return undefined; });
+        // The object model is int8-quantized. The GPU delegate accepts it but returns no detections,
+        // so it always runs on the CPU. Lower than the room-photo threshold: confirmation across
+        // frames removes one-frame noise.
+        itemModel = await ObjectDetector.createFromOptions(wasm, {
+          baseOptions: { modelAssetPath: modelRoot + "/models/items.tflite", delegate: "CPU" },
+          runningMode: "IMAGE", scoreThreshold: 0.35, maxResults: 16,
+        }).catch(() => { failed = true; return undefined; });
         if (!alive) { itemModel?.close(); return; }
       } catch {
         failed = true;
@@ -188,6 +193,7 @@ export function useProctorVision({
             const items = assessItems(itemModel.detect(frame).detections, frame.width, frame.height);
             latency = Math.round(performance.now() - started);
             people = items.people;
+            phoneScore = items.rawPhoneScore;
             const phoneEvent = phone.observe(items.phone, now, items.phoneScore);
             if (phoneEvent) emit("phone_visible", { confidence: phoneEvent.confidence, observed_at: phoneEvent.since, image: capture(input) });
             const bookEvent = book.observe(items.book, now);
@@ -223,8 +229,8 @@ export function useProctorVision({
         const material = book.active || reading >= 2;
         setScene((previous) => previous.face === face && previous.phone === phoneShown &&
           previous.material === material && previous.loading === (waiting > 0) && previous.unavailable === failed
-          && previous.latency === latency
-          ? previous : { face, phone: phoneShown, material, loading: waiting > 0, unavailable: failed, latency });
+          && previous.latency === latency && previous.phoneScore === phoneScore
+          ? previous : { face, phone: phoneShown, material, loading: waiting > 0, unavailable: failed, latency, phoneScore });
 
         if (useSignalsRef.current && ocr && !readPending && now - lastRead >= OCR_INTERVAL) {
           lastRead = now;
