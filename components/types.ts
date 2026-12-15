@@ -121,6 +121,8 @@ export type ProctorStatus = {
   flag_limit: number;
   warnings_left?: number;
   identity?: "verified" | "review" | "approved" | "rejected" | null;
+  /** Seconds between live screen images; 0 when live viewing is off. */
+  live_frame_seconds?: number;
   reason?: string | null;
   retention_days: number;
   last_incident?: { id: string; kind: string; label: string; counted: boolean; warning?: number | null; at?: number } | null;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CircleAlert, IdCard, RefreshCw, ShieldCheck, Trash2, Wifi, WifiOff } from "lucide-react";
+import { CircleAlert, IdCard, LayoutGrid, List, RefreshCw, ShieldCheck, Trash2, Wifi, WifiOff, X } from "lucide-react";
 import { request, type ReviewedSession, type Session } from "./types";
 import { ErrorBox, Pill } from "./ui";
 import { DoodleLoading } from "./doodle-loading";
@@ -31,6 +31,7 @@ type LiveRow = {
   id: string; candidate?: string; candidate_email?: string; group?: string; stage: string; state?: string;
   warnings: number; warning_limit: number; identity?: string | null; deadline?: number; seen_at: number;
   connected: boolean; last_incident?: { kind: string; label: string; counted: boolean; at?: number } | null;
+  frame_at?: number | null;
 };
 
 const clock = (seconds?: number | null) => seconds
@@ -208,15 +209,40 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
 }
 
 /** Live view of proctored attempts that currently hold a browser session. */
+const PAGE = 12;
+
+function needsAttention(row: LiveRow) {
+  return row.stage === "disqualified" || row.state === "paused" || row.identity === "review" || row.warnings > 0;
+}
+
+function LiveImage({ id, kind, tick, label }: { id: string; kind: "screen" | "camera"; tick: number; label: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [tick]);
+  return failed ? <span className="live-image-empty">No live image</span>
+    : <img src={`/api/v1/proctoring/live/${id}/${kind}.jpg?t=${tick}`} alt={label} onError={() => setFailed(true)} />;
+}
+
+function StatusPill({ row }: { row: LiveRow }) {
+  return row.stage === "disqualified" ? <Pill tone="red">Terminated</Pill>
+    : row.state === "paused" ? <Pill tone="amber">Paused</Pill>
+    : row.identity === "review" ? <Pill tone="amber">ID review</Pill>
+    : row.stage === "setup" ? <Pill>System check</Pill> : <Pill tone="green">Active</Pill>;
+}
+
 export function LiveProctoring({ onOpen }: { onOpen?: (id: string) => void }) {
   const [rows, setRows] = useState<LiveRow[]>();
   const [now, setNow] = useState(0);
   const [error, setError] = useState("");
+  const [view, setView] = useState<"grid" | "table">("grid");
+  const [page, setPage] = useState(0);
+  const [focus, setFocus] = useState<string>();
+  const [tick, setTick] = useState(0);
   const load = useCallback(async () => {
     try {
       const result = await request<{ now: number; attempts: LiveRow[] }>("/proctoring/live");
       setRows(result.attempts);
       setNow(result.now);
+      setTick(Date.now());
       setError("");
     } catch (failure) {
       setError((failure as Error).message);
@@ -224,37 +250,94 @@ export function LiveProctoring({ onOpen }: { onOpen?: (id: string) => void }) {
   }, []);
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 5000);
+    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 6000);
     return () => window.clearInterval(timer);
   }, [load]);
+  // The enlarged view refreshes faster than the grid.
+  useEffect(() => {
+    if (!focus) return;
+    const timer = window.setInterval(() => setTick(Date.now()), 3000);
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setFocus(undefined); };
+    window.addEventListener("keydown", close);
+    return () => { window.clearInterval(timer); window.removeEventListener("keydown", close); };
+  }, [focus]);
   if (!rows) return error ? <ErrorBox error={error} /> : <DoodleLoading label="Loading live attempts…" />;
-  const flagged = rows.filter((row) => row.warnings > 0 || row.identity === "review" || row.state === "paused").length;
+  const ordered = [...rows].sort((a, b) => Number(needsAttention(b)) - Number(needsAttention(a)) || b.warnings - a.warnings);
+  const flagged = rows.filter(needsAttention).length;
+  const pages = Math.max(1, Math.ceil(ordered.length / PAGE));
+  const current = Math.min(page, pages - 1);
+  const visible = ordered.slice(current * PAGE, current * PAGE + PAGE);
+  const focused = rows.find((row) => row.id === focus);
   return (
     <section className="live-proctoring">
       <header>
         <h1>Live proctoring</h1>
-        <p>{rows.length} attempts in progress or recently active · {flagged} need attention · refreshes every 5 seconds
+        <p>{rows.length} attempts in progress or recently active · {flagged} need attention · refreshes every 6 seconds
+          {" "}<button type="button" className="btn secondary small" onClick={() => setView(view === "grid" ? "table" : "grid")}>
+            {view === "grid" ? <><List size={14} /> Table</> : <><LayoutGrid size={14} /> Screens</>}</button>
           {" "}<button type="button" className="btn secondary small" onClick={() => void load()}><RefreshCw size={14} /> Refresh</button></p>
       </header>
       <ErrorBox error={error} />
-      {rows.length === 0 ? <p>No proctored attempts are running right now.</p> : (
+      {rows.length === 0 ? <p>No proctored attempts are running right now.</p> : view === "grid" ? (
+        <div className="live-grid">
+          {visible.map((row) => (
+            <button type="button" key={row.id} className="live-card" data-attention={needsAttention(row)} onClick={() => setFocus(row.id)}>
+              <div className="live-screen">
+                {row.frame_at ? <LiveImage id={row.id} kind="screen" tick={tick} label={`${row.candidate} screen`} />
+                  : <span className="live-image-empty">{row.stage === "setup" ? "Not started" : "Waiting for screen"}</span>}
+                {row.frame_at && <span className="live-camera"><LiveImage id={row.id} kind="camera" tick={tick} label={`${row.candidate} camera`} /></span>}
+              </div>
+              <span className="live-card-meta">
+                <strong>{row.candidate}</strong>
+                <StatusPill row={row} />
+                <span>{row.warnings}/{row.warning_limit} warnings</span>
+                {row.last_incident && <small>{row.last_incident.label}</small>}
+                {!row.connected && <small><WifiOff size={12} /> {Math.round(now - row.seen_at)} s silent</small>}
+              </span>
+            </button>
+          ))}
+        </div>
+      ) : (
         <table>
           <thead><tr><th>Candidate</th><th>Group</th><th>Status</th><th>Warnings</th><th>Identity</th><th>Latest event</th><th>Connection</th><th /></tr></thead>
           <tbody>
-            {rows.map((row) => (
+            {visible.map((row) => (
               <tr key={row.id} data-attention={row.warnings >= row.warning_limit || row.state === "disqualified"}>
                 <td>{row.candidate}{row.candidate_email && <small>{row.candidate_email}</small>}</td>
                 <td>{row.group ?? "—"}</td>
-                <td>{row.stage === "disqualified" ? <Pill tone="red">Terminated</Pill> : row.state === "paused" ? <Pill tone="amber">Paused</Pill> : row.stage === "setup" ? "System check" : <Pill tone="green">Active</Pill>}</td>
+                <td><StatusPill row={row} /></td>
                 <td>{row.warnings} / {row.warning_limit}</td>
                 <td>{row.identity === "review" ? <Pill tone="amber">Review</Pill> : row.identity ?? "—"}</td>
                 <td>{row.last_incident ? `${row.last_incident.label}${row.last_incident.at ? " · " + Math.max(0, Math.round((now - row.last_incident.at) / 60)) + " min ago" : ""}` : "—"}</td>
                 <td>{row.connected ? <><Wifi size={14} /> Live</> : <><WifiOff size={14} /> {Math.round((now - row.seen_at))} s silent</>}</td>
-                <td>{onOpen && <button type="button" className="btn secondary small" onClick={() => onOpen(row.id)}>Open</button>}</td>
+                <td><button type="button" className="btn secondary small" onClick={() => setFocus(row.id)}>Watch</button>
+                  {onOpen && <button type="button" className="btn secondary small" onClick={() => onOpen(row.id)}>Open</button>}</td>
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      {pages > 1 && (
+        <p className="live-pages">
+          <button type="button" className="btn secondary small" disabled={current === 0} onClick={() => setPage(current - 1)}>Previous</button>
+          Page {current + 1} of {pages}
+          <button type="button" className="btn secondary small" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>Next</button>
+        </p>
+      )}
+      {focused && (
+        <div className="live-focus" role="dialog" aria-modal="true" aria-label={`Live view of ${focused.candidate}`} onClick={() => setFocus(undefined)}>
+          <div onClick={(event) => event.stopPropagation()}>
+            <header>
+              <strong>{focused.candidate}</strong> <StatusPill row={focused} /> <span>{focused.warnings}/{focused.warning_limit} warnings</span>
+              <button type="button" className="icon-btn" aria-label="Close live view" onClick={() => setFocus(undefined)}><X size={18} /></button>
+            </header>
+            <div className="live-focus-media">
+              <LiveImage id={focused.id} kind="screen" tick={tick} label={`${focused.candidate} screen`} />
+              <LiveImage id={focused.id} kind="camera" tick={tick} label={`${focused.candidate} camera`} />
+            </div>
+            <p>{focused.last_incident ? `Latest: ${focused.last_incident.label}` : "No incidents"} · shows the latest image the candidate sent · images are not saved</p>
+          </div>
+        </div>
       )}
     </section>
   );

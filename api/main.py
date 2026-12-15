@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
-from . import pilots, rubric as scoring_rules, cache, provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
+from . import live_frames, pilots, rubric as scoring_rules, cache, provider_settings, accounts, capacity, circuit_coach, drives, google_login, grading, intelligence, notifications, operations, proctoring, races, runner, store, training
 from .race_updates import RaceUpdates
 from .challenge_authoring import Challenge, ChallengeBrief, generate_challenge, prepare_challenge, verify_challenge
 
@@ -1390,3 +1390,38 @@ def delete_evidence(session_id: str, request: Request):
     event(record, "Evidence deleted", reviewer=admin["name"], items=removed)
     save(record)
     return {"deleted": removed}
+
+
+class LiveFrame(BaseModel):
+    screen: str = Field(default="", max_length=200_000)
+    camera: str = Field(default="", max_length=60_000)
+
+
+@app.post("/v1/sessions/{key}/proctor/frame", status_code=204)
+def proctor_frame(key: str, payload: LiveFrame, request: Request, access: CandidateKey = None):
+    """Latest screen and camera image for live monitoring. Held in memory only, never stored."""
+    if not proctoring.LIVE_FRAME_SECONDS:
+        raise HTTPException(404, "Live monitoring is turned off.")
+    record = session(key, access, request)
+    state = record.get("proctor")
+    if (not state or state["state"] != "active" or record["stage"] not in proctoring.ACTIVE_STAGES
+            or time.time() >= record["deadline"] or not proctoring.valid_pass(record, request, allow_expired=True)):
+        raise HTTPException(423, "Live monitoring is not active for this attempt.")
+    screen = live_frames.jpeg(payload.screen, 150_000)
+    camera = live_frames.jpeg(payload.camera, 45_000)
+    if not screen and not camera:
+        raise HTTPException(422, "Send a JPEG screen or camera frame.")
+    live_frames.put(key, screen, camera)
+    return Response(status_code=204)
+
+
+@app.get("/v1/proctoring/live/{session_id}/{kind}.jpg")
+def live_frame(session_id: str, kind: Literal["screen", "camera"], request: Request, key: AdminKey = None):
+    scope = workspace_scope(request, key)
+    if store.session_workspace(session_id) != scope:
+        raise HTTPException(404, "Attempt not found.")
+    image, at = live_frames.get(session_id, kind)
+    if not image:
+        raise HTTPException(404, "No live image yet.")
+    return Response(image, media_type="image/jpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "X-Captured-At": str(at)})

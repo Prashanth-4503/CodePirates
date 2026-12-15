@@ -14,6 +14,8 @@ from concurrent.futures.process import BrokenProcessPool
 from typing import Annotated, Literal
 
 from fastapi import HTTPException, Request
+
+from . import live_frames
 from pydantic import BaseModel, Field
 
 # A candidate receives up to WARNING_LIMIT warnings. The next confirmed violation ends the attempt.
@@ -21,6 +23,8 @@ WARNING_LIMIT = 5
 FLAG_LIMIT = WARNING_LIMIT
 PASS_SECONDS = 40
 IMAGE_RETENTION_DAYS = int(os.getenv("PROOFLOOP_EVIDENCE_RETENTION_DAYS", "30"))
+# Seconds between live screen and camera images for staff. 0 turns live viewing off.
+LIVE_FRAME_SECONDS = max(0, int(os.getenv("PROOFLOOP_LIVE_FRAME_SECONDS", "10")))
 ACTIVE_STAGES = ("build", "debug")
 LABELS = {
     "tab_hidden": "Switched tabs or hid the assessment page",
@@ -120,6 +124,7 @@ def status(record):
     return {"state": state["state"], "exits": state["exits"], "flags": state["flags"],
             "flag_limit": FLAG_LIMIT, "warnings_left": warnings_left(state),
             "identity": (state.get("identity") or {}).get("state"),
+            "live_frame_seconds": LIVE_FRAME_SECONDS,
             "reason": state.get("reason"), "retention_days": IMAGE_RETENTION_DAYS,
             "last_incident": state.get("last_incident"), "window_closes": state.get("window_closes"),
             **({"start_opens": state["start_opens"], "start_closes": state["start_closes"],
@@ -452,5 +457,5 @@ def live_row(record, seen_at, group, email, now):
         "stage": record["stage"], "state": state.get("state"), "warnings": state.get("flags", 0),
         "warning_limit": WARNING_LIMIT, "identity": (state.get("identity") or {}).get("state"),
         "last_incident": state.get("last_incident"), "deadline": record.get("deadline"),
-        "seen_at": seen_at, "connected": now - seen_at <= 25,
+        "seen_at": seen_at, "connected": now - seen_at <= 25, "frame_at": live_frames.captured_at(record["id"], now),
     }

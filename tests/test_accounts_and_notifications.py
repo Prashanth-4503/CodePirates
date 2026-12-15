@@ -387,6 +387,19 @@ class IdentityAndMailTests(unittest.TestCase):
         setup_photos = [row for row in owner.get(review).json()["events"] if row.get("setup_photo")]
         self.assertEqual(len(setup_photos), 4, "approval must not store a second set of photos")
 
+        frame = {"screen": photo(size=(640, 400)), "camera": photo(size=(240, 180))}
+        self.assertEqual(learner.post(path + "/proctor/frame", headers=access, json=frame).status_code, 204)
+        live_image = "/v1/proctoring/live/" + sid + "/screen.jpg"
+        shown = owner.get(live_image)
+        self.assertEqual(shown.status_code, 200)
+        self.assertEqual(shown.headers["content-type"], "image/jpeg")
+        self.assertEqual(shown.headers["cache-control"], "private, no-store")
+        self.assertEqual(outsider.get(live_image).status_code, 404)
+        self.assertEqual(learner.get(live_image).status_code, 403)
+        self.assertIsNotNone(owner.get("/v1/proctoring/live").json()["attempts"][0]["frame_at"])
+        self.assertEqual(learner.post(path + "/proctor/frame", headers=access,
+                                      json={"screen": base64.b64encode(b"not a jpeg").decode()}).status_code, 422)
+
         now = time.time()
         for index in range(6):
             incident = {"id": str(uuid.uuid4()), "kind": "phone_visible", "image": photo()}

@@ -440,6 +440,42 @@ export function useAssessmentProctor({
     return () => { monitor.stop(); microphone.current = null; };
   }, [mic, monitoredAttempt]);
 
+  // Live monitoring: every few seconds (set by the server), send a small image of the shared screen and the camera.
+  // The server keeps only the latest frame in memory for staff watching live; nothing is stored.
+  const frameSeconds = status?.live_frame_seconds ?? 0;
+  useEffect(() => {
+    const shared = screen.current;
+    if (!monitoredAttempt || guarded || !screenShared || !shared || !frameSeconds) return;
+    const screenVideo = document.createElement("video");
+    screenVideo.muted = true;
+    screenVideo.playsInline = true;
+    screenVideo.srcObject = shared;
+    void screenVideo.play().catch(() => {});
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    let busy = false;
+    const sendFrame = async () => {
+      if (busy || !context || document.hidden || recheck.current || !lastPass.current || !navigator.onLine) return;
+      if (screenVideo.readyState < 2 || !screenVideo.videoWidth) return;
+      busy = true;
+      try {
+        canvas.width = Math.min(480, screenVideo.videoWidth);
+        canvas.height = Math.round(screenVideo.videoHeight * canvas.width / screenVideo.videoWidth);
+        context.drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
+        let shot = canvas.toDataURL("image/jpeg", 0.45).split(",")[1];
+        if (shot.length > 190_000) shot = canvas.toDataURL("image/jpeg", 0.3).split(",")[1];
+        await request(sid + "/proctor/frame", {
+          method: "POST", access, proctor: lastPass.current, signal: AbortSignal.timeout(8000),
+          data: { screen: shot.length <= 200_000 ? shot : "", camera: snapshot(video.current, 240) ?? "" },
+        });
+      } catch { /* Live view is best effort; integrity signals are sent separately. */ } finally {
+        busy = false;
+      }
+    };
+    const timer = window.setInterval(sendFrame, frameSeconds * 1000 + Math.random() * 1000);
+    return () => { window.clearInterval(timer); screenVideo.srcObject = null; };
+  }, [access, frameSeconds, guarded, monitoredAttempt, screenShared, sid]);
+
   // One tab per attempt in this browser. A duplicated tab is blocked at once; another browser
   // or device is refused by the server while this session keeps sending heartbeats.
   useEffect(() => {
@@ -954,7 +990,7 @@ export function AssessmentProctor({
             )}
             {!setup && <p role="timer" aria-label="Time remaining">{remaining} remaining</p>}
           </>
-        ) : <strong><ShieldCheck size={16} /> Proctored · camera, microphone and screen monitored</strong>}
+        ) : <strong><ShieldCheck size={16} /> Proctored · camera, microphone and screen monitored live</strong>}
         {proctor.offline && (
           <p className="proctor-offline" role="alert"><WifiOff size={15} /> Connection lost. Your work is kept on this device and will sync when you reconnect. Stay on this page.</p>
         )}
@@ -1006,7 +1042,7 @@ export function AssessmentProctor({
             {setup && (
               <label className="proctor-consent">
                 <input type="checkbox" checked={proctor.consent} onChange={(event) => proctor.setConsent(event.target.checked)} />
-                <span>I agree to monitoring for this assessment. My camera is checked on this device for people, phones and notes, and my face is compared with my registration; face measurements never leave my device. My microphone is analysed for sustained noise and is never recorded. I share my entire screen; whether sharing is active is checked, and my screen is not recorded. Reviewers can access my registration face photo, photo ID, setup photos, incident stills and up to 3 seconds of silent video per incident for {status.retention_days} days, after which they are deleted. I’ll remove private items before capture.</span>
+                <span>I agree to monitoring for this assessment. My camera is checked on this device for people, phones and notes, and my face is compared with my registration; face measurements never leave my device. My microphone is analysed for sustained noise and is never recorded. I share my entire screen. {status.live_frame_seconds ? "During the assessment, organizers can watch a low-resolution image of my screen and camera that refreshes every few seconds; these live images are not saved." : "My screen is not recorded."} Reviewers can access my registration face photo, photo ID, setup photos, incident stills and up to 3 seconds of silent video per incident for {status.retention_days} days, after which they are deleted. I’ll remove private items before capture.</span>
               </label>
             )}
             <label className="proctor-consent">
