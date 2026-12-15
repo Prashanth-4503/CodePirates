@@ -41,6 +41,7 @@ import { ErrorBox, Modal, Pill, ScoreTiles, TokenCard } from "./ui";
 import { DoodleLoading } from "./doodle-loading";
 import { PracticeFeedback } from "./practice-feedback";
 import { AssessmentProctor, useAssessmentProctor } from "./assessment-proctor";
+import { AppealForm } from "./proctoring-review";
 
 type SavedPrompt = {
   stage: string;
@@ -778,6 +779,9 @@ export function Workspace({
           {session.decision?.action === "retest" && <p>Retest issued. Use your new invitation to begin.</p>}
           {session.decision?.action === "reject" && <p>Attempt rejected. Contact your organizer with questions.</p>}
           <p>{session.proctor?.reason || "The check-in window closed before the system check was completed."}</p>
+          {session.stage === "disqualified" && !practice && session.decision?.action !== "retest" && (
+            <AppealForm sid={sid} access={access} appeal={session.appeal} onSubmitted={receive} />
+          )}
         </div>
       ) : !active && (
         <div className="completion">
@@ -786,7 +790,10 @@ export function Workspace({
               ? session.completion_reason === "time_limit" ? "Submitted at the time limit" : "Time is up"
               : "Assessment submitted"}
           </h2>
-          {session.decision?.action === "reject" ? <p>Attempt rejected. Contact your organizer with questions.</p> :
+          {session.decision?.action === "reject" ? <>
+            <p>Attempt rejected. Contact your organizer with questions.</p>
+            {session.proctor && <AppealForm sid={sid} access={access} appeal={session.appeal} onSubmitted={receive} />}
+          </> :
             session.decision?.action === "retest" ? <p>Retest issued. Use your new invitation to begin.</p> :
             session.evaluation_error ? (
               <p role="status">{session.evaluation_error}</p>

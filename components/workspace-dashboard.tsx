@@ -68,6 +68,7 @@ const TrainingCohorts = dynamic(
   { loading },
 );
 
+const LiveProctoring = dynamic(() => import("./proctoring-review").then(m => m.LiveProctoring), { loading });
 const ModelSettings = dynamic(() => import("./model-settings").then(m => m.ModelSettings), { loading });
 
 const navigation = [
@@ -75,6 +76,7 @@ const navigation = [
   { id: "candidate", label: "My assessments", icon: CodeXml },
   { id: "challenges", label: "Challenges", icon: CodeXml },
   { id: "scorecards", label: "Scorecards", icon: ChartNoAxesColumn },
+  { id: "proctoring", label: "Live proctoring", icon: ShieldCheck },
   { id: "training", label: "Training cohorts", icon: GraduationCap },
   { id: "drives", label: "Placement drives", icon: CalendarDays },
   { id: "models", label: "AI settings", icon: Cpu },
@@ -234,9 +236,10 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
                   </span>
                 </div>
               )}
-              <WorkspaceScores key={driveId || "all"} driveId={driveId} />
+              <WorkspaceScores key={driveId || "all"} driveId={driveId} administrator={administrator} />
             </>
           )}
+          {tab === "proctoring" && allowedTabs.includes("proctoring") && <LiveProctoring />}
           {tab === "training" && allowedTabs.includes("training") && (
             <TrainingCohorts
               administrator={administrator}
@@ -277,7 +280,7 @@ function ChallengeAdmin() {
   );
 }
 
-function WorkspaceScores({ driveId }: { driveId?: string }) {
+function WorkspaceScores({ driveId, administrator }: { driveId?: string; administrator: boolean }) {
   const [records, setRecords] = useState<Summary[]>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -289,7 +292,7 @@ function WorkspaceScores({ driveId }: { driveId?: string }) {
       .catch((failure: Error) => setError(failure.message));
   }, [driveId]);
   return records ? (
-    <Evaluate workspace="" initial={records} driveId={driveId} />
+    <Evaluate workspace="" initial={records} driveId={driveId} administrator={administrator} />
   ) : (
     <>
       <ErrorBox error={error} />

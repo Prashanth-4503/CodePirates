@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
+import { SecurityPanel } from "./proctoring-review";
 import {
   Download, Activity, CircleCheck, ListChecks, TriangleAlert, ArrowUpRight,
   FlaskConical,
@@ -136,10 +137,12 @@ export function Evaluate({
   workspace,
   initial,
   driveId,
+  administrator = false,
 }: {
   workspace: string;
   initial: Summary[];
   driveId?: string;
+  administrator?: boolean;
 }) {
   const query = driveId ? "?drive_id=" + encodeURIComponent(driveId) : "";
   const [records, setRecords] = useState(initial);
@@ -411,12 +414,16 @@ export function Evaluate({
             <section className="integrity-report">
               <h2>{detail.stage === "disqualified" ? "Assessment disqualified" : "Assessment integrity"}</h2>
               {detail.proctor.reason && <p>{detail.proctor.reason}</p>}
-              <p>{detail.proctor.exits} exits (tab switches or window exits) · {detail.proctor.flags}/{detail.proctor.flag_limit} counted flags</p>
+              <p>{detail.proctor.flags} of {detail.proctor.flag_limit} warnings · {detail.proctor.exits} tab switches or window exits</p>
               <p>{detail.pending_reviews ?? 0} awaiting review · {detail.escalations ?? 0} escalated</p>
               {detail.phone_review && <p><Pill tone="amber">Phone review</Pill> A camera check reported a possible phone.</p>}
               <p>{detail.events.filter(e => e.incident_id && !e.setup_photo && !e.counted).length} review signals · {detail.events.filter(e => e.has_clip).length} silent recordings · {detail.events.filter(e => e.setup_photo).length} setup photos</p>
               <p>Check the evidence in the timeline before deciding. Browser detections can be wrong. Media expires {detail.proctor.retention_days} days after capture.</p>
             </section>
+          )}
+          {detail.proctor && !workspace && (
+            <SecurityPanel key={detail.id} detail={detail} administrator={administrator}
+              onChanged={(updated) => setDetail(current => current?.id === updated.id ? updated : current)} />
           )}
           {detail.retest_of && <p>Retest of attempt <code>{detail.retest_of}</code></p>}
           {detail.decision ? <section className="integrity-report" role="status">

@@ -109,6 +109,9 @@ def view(record, evaluator=False):
     if queued or record.get("last_submission"):
         result["submission"] = ({"id": queued["id"], "state": "working", "waiting": not queued.get("worker")}
                                 if queued else record["last_submission"])
+    if record.get("appeal"):
+        # Candidates see only whether their appeal is open or resolved, not reviewer notes.
+        result["appeal"] = record["appeal"] if evaluator else {key: record["appeal"][key] for key in ("state", "at")}
     if evaluator:
         result.update(turns=record["turns"], compaction=record["compaction"], build_results=record["build_results"],
                       debug_results=record["debug_results"], note=record.get("note", ""))

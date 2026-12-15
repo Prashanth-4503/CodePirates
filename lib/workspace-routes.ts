@@ -6,12 +6,13 @@ export const workspaceTabs = {
     "challenges",
     "training",
     "scorecards",
+    "proctoring",
     "drives",
     "team",
     "models",
     "profile",
   ],
-  evaluator: ["scorecards", "assessments", "training", "profile"],
+  evaluator: ["scorecards", "proctoring", "assessments", "training", "profile"],
   candidate: ["candidate", "profile"],
 } as const;
 

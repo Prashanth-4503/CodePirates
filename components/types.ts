@@ -103,6 +103,7 @@ export type SessionEvent = {
   has_image?: boolean;
   has_clip?: boolean;
   setup_photo?: boolean;
+  identity?: boolean;
   reviews?: {decision: "cleared" | "escalated"; reason: string; name: string; at: number}[];
   characters?: number;
   milliseconds?: number;
@@ -170,6 +171,7 @@ export type Summary = {
   completion_reason?: "time_limit" | "submitted" | "not_started" | "integrity_limit" | null;
   proctor?: ProctorStatus;
   decision?: {action: "clear" | "reject" | "retest"; reason?: string; name?: string; at?: number; replacement?: string};
+  appeal?: {state: "open" | "upheld" | "overturned"; at: number; reason?: string};
   retest_of?: string;
   phone_review?: boolean;
   pending_reviews?: number;
