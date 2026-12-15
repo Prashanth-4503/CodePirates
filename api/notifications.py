@@ -245,6 +245,12 @@ def message(kind, data):
         if counts.get("disqualified"):
             details.append(("Disqualified", str(counts["disqualified"])))
         link, action = origin + "/workspace", "Review scorecards"
+    elif kind == "pilot_request":
+        subject, tag, title = "New ProofLoop demo request", "Operator update", "Demo request received"
+        intro = "A visitor asked for a demo from the Teams page. Follow up from the work email below."
+        details = [("Organization", data["organization"]), ("Work email", data["email"]),
+                   ("Audience", data["audience"].capitalize()), ("Team size", data["size_band"])]
+        link, action = origin + "/operations", "Open the request queue"
     elif kind == "phone_review":
         subject, tag, title = "Assessment incident needs review", "Evaluator update", "Possible phone detected"
         intro = ("One or more attempts need review. Alerts are grouped in five-minute intervals. Open the scorecards "
@@ -268,6 +274,7 @@ EMAIL_VISUALS = {
     "candidate_complete": ("finish", "#eef3df"),
     "evaluator_summary": ("checklist", "#eef3df"),
     "phone_review": ("security", "#f0ecfa"),
+    "pilot_request": ("checklist", "#eef3df"),
 }
 
 

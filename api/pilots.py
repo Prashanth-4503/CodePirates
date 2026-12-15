@@ -1,4 +1,5 @@
-"""Public expressions of interest. Requests never grant access or send mail."""
+"""Public expressions of interest. Requests never grant access; they only notify the operator."""
+import os
 import re
 import secrets
 import time
@@ -8,12 +9,13 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import accounts, operations, store
+from . import accounts, notifications, operations, store
 
 
 router = APIRouter(prefix="/v1")
 Status = Literal["new", "contacted", "closed"]
 PAGE_SIZE = 20
+HOURLY_NOTICES = 30
 
 
 class Pilot(BaseModel):
@@ -57,12 +59,33 @@ def create_pilot(payload: Pilot, request: Request):
     # Replays have the same response as new requests. Never overwrite an
     # operator's work or reveal whether this email has already been submitted.
     key = accounts.digest(f"{now // 86400}:{payload.email}:{payload.organization.casefold()}:{payload.audience}:{payload.size_band}")
+    request_id = secrets.token_hex(16)
     with store.db() as connection:
-        connection.execute(store.sql("""
+        created = connection.execute(store.sql("""
             INSERT INTO pilot_requests (id, request_key, organization, email, audience, size_band, status, created)
             VALUES (?, ?, ?, ?, ?, ?, 'new', ?) ON CONFLICT (request_key) DO NOTHING
-        """), (secrets.token_hex(16), key, payload.organization, payload.email, payload.audience, payload.size_band, now))
+        """), (request_id, key, payload.organization, payload.email, payload.audience, payload.size_band, now)).rowcount
+        recipient = created and operator_inbox(connection)
+        # Cap alerts so a burst of submissions from many networks cannot flood the inbox; the queue keeps them all.
+        if recipient and connection.execute(store.sql("""
+            SELECT COUNT(*) FROM email_outbox WHERE kind = 'pilot_request' AND available_at > ?
+        """), (now - 3600,)).fetchone()[0] < HOURLY_NOTICES:
+            notifications.enqueue(connection, "pilot_request", request_id, recipient, {
+                "organization": payload.organization, "email": payload.email,
+                "audience": payload.audience, "size_band": payload.size_band})
     return {"received": True}
+
+
+def operator_inbox(connection):
+    configured = os.getenv("PROOFLOOP_DEMO_INBOX", "").strip()
+    if configured:
+        try:
+            return accounts.normalized_email(configured)
+        except ValueError:
+            return None
+    operator = os.getenv("PROOFLOOP_OPERATOR_ACCOUNT_ID")
+    row = operator and connection.execute(store.sql("SELECT email FROM users WHERE id = ?"), (operator,)).fetchone()
+    return row[0] if row else None
 
 
 @router.get("/operations/pilots")
