@@ -541,6 +541,14 @@ body:has(.pc-page) {
 .pc-lobby-controls > button {
   min-width: 146px;
 }
+.pc-lobby-controls > button + button,
+.pc-lobby-controls > .pc-wait + button {
+  margin-top: 10px;
+}
+.pc-page .pc-lineup .pc-remove-driver {
+  flex: 0 0 auto;
+  font-size: 0.8rem;
+}
 .pc-lobby-garage {
   margin-top: 24px;
   max-width: 690px;

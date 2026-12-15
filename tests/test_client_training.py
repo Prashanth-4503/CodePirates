@@ -395,6 +395,10 @@ class ClientTrainingTests(unittest.TestCase):
             template = data["questions"][0]
             question = {**template, "task": "A unique prompt exercise from operations.", "published": False}
             endpoint = circuit + "/questions/qa-operator-question"
+            telling = {**question, "choices": [{**question["choices"][0], "text": "x" * 200}, *question["choices"][1:]]}
+            rejected = operator.put(endpoint, json=telling)
+            self.assertEqual(rejected.status_code, 422)
+            self.assertIn("more than 30% longer", rejected.text)
             self.assertEqual(operator.put(endpoint, json=question).status_code, 200)
             self.assertNotIn("qa-operator-question", {row["id"] for row in published_questions(template["difficulty"])})
             self.assertEqual(operator.put(endpoint, json={**question, "published": True}).status_code, 200)
