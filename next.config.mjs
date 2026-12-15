@@ -36,6 +36,17 @@ const nextConfig = {
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          // No page may be framed by another site (clickjacking on staff and proctoring pages).
+          // Only frame-ancestors is set: a script policy would need wasm and blob workers for
+          // MediaPipe, Tesseract and Monaco and must be rolled out report-only first.
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          // Proctoring needs camera, microphone and screen capture on this origin only.
+          {
+            key: "Permissions-Policy",
+            value: "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()",
+          },
+          { key: "Strict-Transport-Security", value: "max-age=31536000" },
         ],
       },
       ...staticAssets.map((source) => ({

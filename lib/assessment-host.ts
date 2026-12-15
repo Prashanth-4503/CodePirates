@@ -3,8 +3,12 @@ import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 const port = 8765;
-const assessmentName = "proofloop-assessment-api";
-const raceName = "proofloop-prompt-circuit";
+// Preview and development deployments get their own sandboxes. Sharing production's name let
+// any branch push stop the production API, mid-exam, to boot its own commit.
+const environmentSuffix =
+  process.env.VERCEL_ENV && process.env.VERCEL_ENV !== "production" ? "-" + process.env.VERCEL_ENV : "";
+const assessmentName = "proofloop-assessment-api" + environmentSuffix;
+const raceName = "proofloop-prompt-circuit" + environmentSuffix;
 const raceRegion = "bom1";
 const repository = "https://github.com/WLiam18/CodePirates.git";
 
