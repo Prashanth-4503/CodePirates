@@ -780,9 +780,15 @@ export function useAssessmentProctor({
         busy = false;
       }
     }
-    const timer = window.setInterval(heartbeat, 10_000);
+    // 8 to 12 seconds apart, so candidates who started together do not reach the server in step.
+    let timer: number | undefined;
+    const schedule = () => {
+      timer = window.setTimeout(() => { void heartbeat().finally(() => { if (!cancelled) schedule(); }); },
+        8000 + Math.random() * 4000);
+    };
+    schedule();
     window.addEventListener("online", heartbeat);
-    return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("online", heartbeat); };
+    return () => { cancelled = true; window.clearTimeout(timer); window.removeEventListener("online", heartbeat); };
   }, [access, browserCheck, cameOnline, elsewhere, monitoredAttempt, sid, status, wentOffline]);
 
   const recordTyping = (characters: number) => {

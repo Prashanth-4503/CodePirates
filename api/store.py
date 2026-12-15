@@ -72,7 +72,9 @@ def open_pool():
     from psycopg_pool import ConnectionPool
 
     pool = ConnectionPool(
-        DATABASE_URL, open=False, min_size=2, max_size=8, timeout=4,
+        # Size the pool to the database's connection budget per API replica. Each proctored
+        # candidate sends a heartbeat about every 10 seconds; see scripts/load_proctoring.py.
+        DATABASE_URL, open=False, min_size=2, max_size=int(os.getenv("PROOFLOOP_DB_POOL_MAX", "8")), timeout=4,
         kwargs={"connect_timeout": 5, "prepare_threshold": None},
         check=ConnectionPool.check_connection,
     )
@@ -436,6 +438,21 @@ def delete_incident_media(session_id):
     with db() as connection:
         return connection.execute(sql("DELETE FROM assessment_incident_images WHERE session_id = ?"),
                                   (session_id,)).rowcount
+
+
+def renew_presence(session_id, client, now, min_interval=5):
+    """Heartbeat path: one statement, and no write at all when renewed in the last few seconds.
+
+    Returns False when another session now holds the attempt.
+    """
+    with db() as connection:
+        connection.execute(sql("""
+            UPDATE proctor_presence SET seen_at = ?
+            WHERE session_id = ? AND client = ? AND seen_at < ?
+        """), (now, session_id, client, now - min_interval))
+        row = connection.execute(sql("SELECT client FROM proctor_presence WHERE session_id = ?"),
+                                 (session_id,)).fetchone()
+    return bool(row and row[0] == client)
 
 
 def release_presence(session_id, client):

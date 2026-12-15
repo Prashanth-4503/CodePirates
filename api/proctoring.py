@@ -7,7 +7,10 @@ import io
 import os
 from PIL import Image, ImageChops, ImageStat
 import secrets
+import threading
 import time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Annotated, Literal
 
 from fastapi import HTTPException, Request
@@ -200,18 +203,15 @@ def identity_required():
 PRESENCE_STALE = PASS_SECONDS + 5
 
 
-def room_evidence(record, payload, now):
-    check_start_window(record, now)
-    if not payload.room_checked:
-        raise HTTPException(422, "Finish the room and desk checks.")
-    entries = [("Room", "Room check", payload.room), ("Desk", "Desk check", payload.desk)]
-    if identity_required():
-        if not payload.selfie or not payload.id_photo:
-            raise HTTPException(422, "Capture your face photo and your photo ID to verify your identity.")
-        entries += [("Face", "Identity photo", payload.selfie), ("ID", "Photo ID", payload.id_photo)]
-    photos = []
+class PhotoRejected(ValueError):
+    """Picklable reason a setup photo was refused; the label names the photo, or "distinct"."""
+
+
+def clean_setup_photos(entries):
+    """Validate setup photos and re-encode them without metadata. Pure, so it can run in a worker process."""
+    cleaned = []
     previous = None
-    for label, title, data in entries:
+    for label, data in entries:
         try:
             frame = decode_frame(data, 960)
             if min(frame.size) < 200 or max(frame.size) < 400:
@@ -221,14 +221,59 @@ def room_evidence(record, payload, now):
             if stats.stddev[0] < 9 or not 32 < stats.mean[0] < 235:
                 raise ValueError()
             if previous and ImageStat.Stat(ImageChops.difference(previous, preview)).mean[0] < 6:
-                raise HTTPException(422, "Use a separate photo for each check.")
+                raise PhotoRejected("distinct")
             previous = preview
             output = io.BytesIO()
             frame.save(output, "JPEG", quality=78)
+        except PhotoRejected:
+            raise
         except (OSError, ValueError, Image.DecompressionBombError, SyntaxError):
-            raise HTTPException(422, f"Retake the {label.lower()} photo in good light.") from None
+            raise PhotoRejected(label) from None
+        cleaned.append(base64.b64encode(output.getvalue()).decode())
+    return cleaned
+
+
+# Decoding and re-encoding images is CPU-bound and holds the GIL. When many candidates start
+# together it would stall every other request in the process, so it runs in worker processes.
+IMAGE_WORKERS = int(os.getenv("PROOFLOOP_IMAGE_WORKERS", str(max(0, min(4, (os.cpu_count() or 1) - 1)))))
+_image_pool = None
+_image_pool_lock = threading.Lock()
+
+
+def offload(function, *args):
+    global _image_pool
+    if IMAGE_WORKERS <= 0:
+        return function(*args)
+    with _image_pool_lock:
+        if _image_pool is None:
+            _image_pool = ProcessPoolExecutor(IMAGE_WORKERS)
+    try:
+        return _image_pool.submit(function, *args).result(timeout=30)
+    except BrokenProcessPool:
+        with _image_pool_lock:
+            _image_pool = None
+        return function(*args)
+
+
+def room_evidence(record, payload, now):
+    check_start_window(record, now)
+    if not payload.room_checked:
+        raise HTTPException(422, "Finish the room and desk checks.")
+    entries = [("Room", "Room check", payload.room), ("Desk", "Desk check", payload.desk)]
+    if identity_required():
+        if not payload.selfie or not payload.id_photo:
+            raise HTTPException(422, "Capture your face photo and your photo ID to verify your identity.")
+        entries += [("Face", "Identity photo", payload.selfie), ("ID", "Photo ID", payload.id_photo)]
+    try:
+        cleaned = offload(clean_setup_photos, [(label, data) for label, _, data in entries])
+    except PhotoRejected as rejected:
+        if str(rejected) == "distinct":
+            raise HTTPException(422, "Use a separate photo for each check.") from None
+        raise HTTPException(422, f"Retake the {str(rejected).lower()} photo in good light.") from None
+    photos = []
+    for (label, title, _), jpeg in zip(entries, cleaned):
         uid = secrets.token_hex(16)
-        photos.append((uid, base64.b64encode(output.getvalue()).decode(), now + IMAGE_RETENTION_DAYS * 86400))
+        photos.append((uid, jpeg, now + IMAGE_RETENTION_DAYS * 86400))
         record["events"].append({"type": title, "incident_id": uid, "has_image": True, "setup_photo": True,
                                  "identity": label in ("Face", "ID"), "client_reported": True, "at": now})
     if identity_required():
@@ -312,7 +357,8 @@ def register(record, incident, now):
     evidence = image_data(incident.image)
     expiry = now + IMAGE_RETENTION_DAYS * 86400
     media = [(incident.id, evidence, expiry)] if evidence else []
-    clip = recording(incident.frames) if sum(bool(e.get("has_clip")) for e in events) < 30 else None
+    clip = (offload(recording, incident.frames) if len(incident.frames) >= 2
+            and sum(bool(e.get("has_clip")) for e in events) < 30 else None)
     if clip:
         media.append(("clip-" + incident.id, clip, expiry))
     details = {"incident_id": incident.id, "incident_kind": incident.kind, "counted": counted,

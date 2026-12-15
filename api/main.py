@@ -578,7 +578,7 @@ def proctor_heartbeat(key: str, payload: proctoring.BrowserCheck, request: Reque
             and state.get("client") == payload.client)
     if live:
         # The holder keeps its claim while paused, so a paused tab is never taken over.
-        if store.claim_presence(key, payload.client, time.time(), proctoring.PRESENCE_STALE) is False:
+        if not store.renew_presence(key, payload.client, time.time()):
             raise HTTPException(423, "This assessment continued in another browser session.")
     if (not live or state["state"] != "active"
             or not proctoring.valid_pass(record, request, allow_expired=True)
