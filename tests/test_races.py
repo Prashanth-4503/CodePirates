@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from api import accounts, circuit_coach, intelligence, races, store
+from pydantic import ValidationError
+
+from api import accounts, circuit_coach, circuit_management, intelligence, races, store
 from api.circuit_bank import BANK
 from api.main import app
 
@@ -229,6 +231,30 @@ class RaceTests(unittest.TestCase):
             self.assertEqual((history[0]["difficulty"], history[0]["score"], history[0]["opponent_score"]), ("medium", 20, 0))
             self.assertEqual(history[0]["receipts"][0]["task"], first_gate["task"])
             self.assertEqual(history[0]["receipts"][0]["selected"], best)
+            # The answer keys returned are only those of the questions raced in that room.
+            self.assertEqual([row["task"] for row in history[0]["receipts"]],
+                             [question["task"] for question in first_room["questions"]])
             self.assertEqual(client.post("/v1/races/history", json={
                 "previous": [{"code": sid, "token": "x" * 43}]
             }).json(), [])
+
+    def test_option_length_does_not_reveal_the_best_prompt(self):
+        questions = [question for groups in BANK.values() for group in groups for question in group]
+        longest = 0
+        for question in questions:
+            best, *others = (len(choice["text"]) for choice in question["choices"])
+            longest += best > max(others)
+            self.assertLessEqual(best, circuit_management.LENGTH_TELL * max(others), question["id"])
+        share = longest / len(questions)
+        print(f"Best option is the longest in {longest}/{len(questions)} questions ({share:.0%}).")
+        self.assertLessEqual(share, .4)
+
+        authored = {"difficulty": "easy", "skill": races.SKILLS[0], "task": "Total a basket.", "choices": [
+            {"text": "Write total(prices) returning their sum, or 0 for an empty list.", "feedback": "Complete."},
+            {"text": "Sum the prices.", "feedback": "Close."},
+            {"text": "Make it good.", "feedback": "Vague."},
+        ]}
+        with self.assertRaisesRegex(ValidationError, "more than 30% longer"):
+            circuit_management.CircuitQuestion(**authored)
+        authored["choices"][1]["text"] = "Write a function that adds up every price in the basket list."
+        circuit_management.CircuitQuestion(**authored)

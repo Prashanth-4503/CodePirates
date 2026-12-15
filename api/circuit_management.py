@@ -10,6 +10,7 @@ from . import store
 from .circuit_bank import BANK, SKILLS
 
 Difficulty = Literal["easy", "medium", "hard"]
+LENGTH_TELL = 1.3
 
 
 class CircuitChoice(BaseModel):
@@ -38,6 +39,11 @@ class CircuitQuestion(BaseModel):
     def distinct_choices(self):
         if len({option.text.casefold() for option in self.choices}) != 3:
             raise ValueError("Each option must have different prompt text.")
+        # Players learn to pick the longest prompt when the best one is always much longer.
+        best, *others = (len(option.text) for option in self.choices)
+        if best > LENGTH_TELL * max(others):
+            raise ValueError("The best prompt is more than 30% longer than every other option. "
+                             "Shorten it or add detail to an alternative so length doesn't give away the answer.")
         return self
 
 
