@@ -313,6 +313,32 @@ class ClientTrainingTests(unittest.TestCase):
         self.assertEqual({row[exports[0].index("Group")] for row in exports[1:]}, {"Engineering bootcamp"})
         self.assertEqual({row[exports[0].index("Round")] for row in exports[1:]}, {"Baseline", "Follow-up"})
 
+    def test_unverified_address_cannot_claim_a_training_invitation(self):
+        owner, learner = self.admin("client-verify"), self.client()
+        created = owner.post("/v1/training", data={"name": "Verified cohort"},
+                             files={"file": xlsx([("Sam", "employee@example.test", "Engineering", "E-1")])})
+        cohort = created.json()["id"]
+        now = int(time.time())
+        planned = owner.post(f"/v1/training/{cohort}/rounds", json={
+            "name": "Baseline", "challenge_id": "retry-scheduler", "opens": iso(now + 120), "closes": iso(now + 9500)})
+        self.assertEqual(planned.status_code, 201, planned.text)
+        day = planned.json()["id"]
+        code = owner.get("/v1/drives/" + day).json()["roster"][0]["code"]
+        with store.db() as connection:
+            connection.execute(store.sql("UPDATE drives SET opens = ? WHERE id = ?"), (now - 5, day))
+        with patch.dict(os.environ, {"RESEND_API_KEY": "tests-only", "RESEND_FROM": "ProofLoop <team@proofloop.example>"}):
+            self.assertFalse(self.signup(learner, "employee@example.test").json()["email_verified"])
+        info = learner.post("/v1/check-in", json={"code": code}).json()
+        self.assertEqual((info["can_start"], info["verify_email"], info["candidate"]), (False, True, None))
+        blocked = learner.post("/v1/check-in/begin", json={"code": code})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("Confirm your email", blocked.text)
+        with store.db() as connection:
+            self.assertIsNone(connection.execute("SELECT account_id FROM training_members").fetchone()[0])
+            token = json.loads(connection.execute("SELECT data FROM email_outbox WHERE kind = 'verify_email'").fetchone()[0])["token"]
+        self.assertEqual(learner.post("/v1/account/verify", json={"token": token}).status_code, 200)
+        self.assertEqual(learner.post("/v1/check-in/begin", json={"code": code}).status_code, 200)
+
     def test_admin_generates_and_publishes_validated_workspace_challenge(self):
         owner = self.admin("authoring-owner")
         other = self.admin("another-workspace")

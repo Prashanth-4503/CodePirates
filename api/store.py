@@ -211,6 +211,11 @@ def initialize(probe=None):
         connection.execute("CREATE TABLE IF NOT EXISTS google_flows (state TEXT PRIMARY KEY, data TEXT NOT NULL, expires BIGINT NOT NULL)")
         connection.execute("CREATE TABLE IF NOT EXISTS password_resets (token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires BIGINT NOT NULL)")
         connection.execute("CREATE INDEX IF NOT EXISTS password_resets_user ON password_resets (user_id)")
+        # Only password sign-ups made after verification shipped are listed, so earlier accounts stay verified.
+        connection.execute("CREATE TABLE IF NOT EXISTS unverified_emails (user_id TEXT PRIMARY KEY REFERENCES users(id))")
+        connection.execute("""CREATE TABLE IF NOT EXISTS email_verifications (
+            token TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires BIGINT NOT NULL, invitation TEXT)""")
+        connection.execute("CREATE INDEX IF NOT EXISTS email_verifications_user ON email_verifications (user_id)")
         connection.execute("CREATE TABLE IF NOT EXISTS email_outbox (id TEXT PRIMARY KEY, kind TEXT NOT NULL, recipient TEXT NOT NULL, data TEXT NOT NULL, available_at BIGINT NOT NULL, expires BIGINT, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, claim_id TEXT, claim_until BIGINT NOT NULL DEFAULT 0, provider_id TEXT)")
         connection.execute("CREATE INDEX IF NOT EXISTS email_outbox_due ON email_outbox (available_at, id) WHERE status = 'pending'")
         connection.execute("CREATE INDEX IF NOT EXISTS email_outbox_status_time ON email_outbox (status, available_at)")
@@ -256,7 +261,7 @@ def initialize(probe=None):
             version INTEGER NOT NULL DEFAULT 1)""")
         connection.execute("CREATE INDEX IF NOT EXISTS pilot_requests_queue ON pilot_requests (status, created, id)")
         if DATABASE_URL:
-            for table in ("pilot_requests", "workspace_ai", "retests", "operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
+            for table in ("unverified_emails", "email_verifications", "pilot_requests", "workspace_ai", "retests", "operator_sessions", "client_workspaces", "operator_audit", "training_cohorts",
                           "training_members", "training_rounds", "training_invites", "circuit_settings"):
                 connection.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         if supabase_scheduler:

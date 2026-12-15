@@ -65,6 +65,8 @@ def start(payload: StartGoogle, request: Request, response: Response):
         user = accounts.require(request)
         if user["demo"]:
             raise HTTPException(403, "Use your own workspace to connect Google.")
+        if not user["email_verified"]:
+            raise HTTPException(403, "Confirm your email address before connecting Google.")
         user_id = user["id"]
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -177,6 +179,8 @@ def _callback(request, state, code, error):
             if flow["mode"] == "link":
                 if not link_user or link_user["id"] != flow["user_id"] or link_user["email"] != email or link_user["demo"]:
                     return failure(request, flow, "link_mismatch")
+                if not link_user["email_verified"]:
+                    return failure(request, flow, "verify_required")
                 if linked and linked[0] != link_user["id"]:
                     return failure(request, flow, "already_linked")
                 user_id = link_user["id"]

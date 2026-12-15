@@ -466,7 +466,8 @@ def find_invite(connection, raw):
 
 
 def training_identity(user, email, demo_workspace):
-    return (user and user["email"] == email and
+    # A matching address only identifies the learner once its owner has proved they receive mail there.
+    return (user and user["email"] == email and user["email_verified"] and
             (user["workspace_id"] == demo_workspace if user["demo"] else not demo_workspace))
 
 
@@ -507,7 +508,8 @@ def check_in(payload: CheckIn, request: Request, response: Response):
             "started": bool(row[8]) if status == "open" and identified else False,
             "full_duration": fair, "setup_opens": setup_opens, "can_resume": resumable,
             "early_setup": setup_opens <= time.time() < row[3],
-            "training": training, "signed_in": bool(user), "can_start": identified}
+            "training": training, "signed_in": bool(user), "can_start": identified,
+            "verify_email": bool(training and user and user["email"] == row[10] and not user["email_verified"])}
 
 
 def redeem(payload, request, response, initialize):
@@ -526,6 +528,8 @@ def redeem(payload, request, response, initialize):
         if member_id:
             if not user:
                 raise HTTPException(401, "Sign in with the email your training team used to invite you.")
+            if user["email"] == email and not user["email_verified"]:
+                raise HTTPException(403, "Confirm your email address before joining this training round.")
             if not training_identity(user, email, demo):
                 raise HTTPException(403, "Sign in with the email your training team used to invite you.")
             member = connection.execute(store.sql("""

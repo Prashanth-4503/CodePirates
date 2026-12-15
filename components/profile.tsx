@@ -4,6 +4,7 @@ import Image from "next/image";
 import { Check, Save } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ErrorBox } from "./ui";
+import { VerifyEmailNotice } from "./email-verification";
 import { GoogleButton, googleMessages, startGoogle } from "./google-sign-in";
 import { request, roleLabel, type Account, type AvatarId } from "./types";
 
@@ -150,6 +151,12 @@ export function AccountProfile({
                 <dd>{account.workspace}</dd>
               </div>
             </dl>
+            {account.email_verified === false && (
+              <VerifyEmailNotice>
+                Confirm your email to join training rounds, accept team
+                invitations, and connect Google.
+              </VerifyEmailNotice>
+            )}
             {!account.demo &&
               (account.google_available || account.google_connected) && (
                 <div className="profile-google">
@@ -158,7 +165,7 @@ export function AccountProfile({
                       <Check size={16} aria-hidden="true" /> Google sign-in
                       connected
                     </p>
-                  ) : (
+                  ) : account.email_verified === false ? null : (
                     <GoogleButton
                       disabled={connecting}
                       onClick={() => void connectGoogle()}

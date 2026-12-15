@@ -168,9 +168,16 @@ def message(kind, data):
     details = []
     attachment = None
     if kind == "welcome":
-        subject, tag, title = "Welcome to ProofLoop", "Your account", f"Welcome, {name}"
-        intro = f"Your ProofLoop account is ready. Open {data['workspace']} to get started."
+        # Generic on purpose: anyone can type a name, so account mail must not carry it.
+        subject, tag, title = "Welcome to ProofLoop", "Your account", "Welcome to ProofLoop"
+        intro = "Your ProofLoop account is ready. Open your workspace to get started."
         link, action = origin + "/workspace", "Open your workspace"
+    elif kind == "verify_email":
+        subject, tag, title = "Confirm your ProofLoop email", "Account security", "Confirm your email"
+        intro = ("Someone created a ProofLoop account with this address. Confirm it to finish setting up. "
+                 "This link expires in 24 hours. If this wasn’t you, you can ignore this email.")
+        link = origin + "/verify-email#token=" + quote(data["token"], safe="")
+        action = "Confirm email"
     elif kind in ("team_invite", "admin_invite"):
         admin = kind == "admin_invite"
         subject = "Set up your ProofLoop workspace" if admin else "You’re invited to review assessments"
@@ -254,6 +261,7 @@ EMAIL_VISUALS = {
     "admin_invite": ("workbench", "#ede8ff"),
     "team_invite": ("workbench", "#ede8ff"),
     "password_reset": ("security", "#f0ecfa"),
+    "verify_email": ("security", "#f0ecfa"),
     "assessment_invite": ("notebook", "#f0ecfa"),
     "training_reminder": ("notebook", "#f4edd9"),
     "training_scheduled": ("notebook", "#f0ecfa"),
@@ -372,7 +380,7 @@ def claim(now):
             UPDATE email_outbox SET claim_id = ?, claim_until = ?, attempts = attempts + 1
             WHERE id = (SELECT id FROM email_outbox WHERE status = 'pending'
                         AND available_at <= ? AND claim_until <= ? ORDER BY
-                        CASE WHEN kind IN ('assessment_invite','training_scheduled','password_reset','team_invite','admin_invite') THEN 0
+                        CASE WHEN kind IN ('assessment_invite','training_scheduled','password_reset','verify_email','team_invite','admin_invite') THEN 0
                              WHEN kind = 'phone_review' THEN 1 ELSE 2 END, available_at, id LIMIT 1)
               AND status = 'pending' AND claim_until <= ?
             RETURNING id, kind, recipient, data, expires, attempts
@@ -458,15 +466,16 @@ def drain(limit=24):
                 elif job["kind"] == "training_reminder" and not training_reminder_due(data["code"]):
                     settle(job, "skipped")
                     continue
-                elif job["kind"] in ("team_invite", "admin_invite", "password_reset"):
+                elif job["kind"] in ("team_invite", "admin_invite", "password_reset", "verify_email"):
                     token_hash = hashlib.sha256(data["token"].encode()).hexdigest()
                     now = int(time.time())
                     with store.db() as connection:
                         if job["kind"] in ("team_invite", "admin_invite"):
                             available = staff.pending(connection, token_hash, job["recipient"], now)
                         else:
+                            table = "password_resets" if job["kind"] == "password_reset" else "email_verifications"
                             available = connection.execute(store.sql(
-                                "SELECT 1 FROM password_resets WHERE token = ? AND expires > ?"
+                                f"SELECT 1 FROM {table} WHERE token = ? AND expires > ?"
                             ), (token_hash, now)).fetchone()
                     if not available:
                         settle(job, "skipped")
