@@ -141,11 +141,18 @@ def initialize(probe=None):
             jpeg TEXT NOT NULL, expires_at DOUBLE PRECISION NOT NULL, PRIMARY KEY (session_id, id)
         )""")
         connection.execute("CREATE INDEX IF NOT EXISTS assessment_images_expiry ON assessment_incident_images (expires_at)")
+        # One live browser session per proctored attempt. Kept outside the session record so
+        # frequent heartbeats never conflict with the record's optimistic revision.
+        connection.execute("""CREATE TABLE IF NOT EXISTS proctor_presence (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            client TEXT NOT NULL, seen_at DOUBLE PRECISION NOT NULL
+        )""")
         connection.execute("CREATE TABLE IF NOT EXISTS application_imports (id TEXT PRIMARY KEY)")
         if DATABASE_URL:
             connection.execute("ALTER TABLE assessment_jobs ENABLE ROW LEVEL SECURITY")
             connection.execute("ALTER TABLE assessment_integrity ENABLE ROW LEVEL SECURITY")
             connection.execute("ALTER TABLE assessment_incident_images ENABLE ROW LEVEL SECURITY")
+            connection.execute("ALTER TABLE proctor_presence ENABLE ROW LEVEL SECURITY")
         if supabase_scheduler:
             connection.execute("GRANT SELECT (kind, available_at) ON assessment_jobs TO postgres")
             connection.execute("GRANT DELETE, SELECT (expires_at) ON assessment_incident_images TO postgres")
@@ -371,6 +378,34 @@ def record_integrity(session_id, event_id, label, received_at, observed_at):
                 (SELECT count(*) FROM assessment_integrity WHERE session_id = ?) < 500
             ON CONFLICT DO NOTHING
         """), (session_id, event_id, label, received_at, observed_at, session_id))
+
+
+def claim_presence(session_id, client, now, stale_after):
+    """Atomically bind the attempt to `client`.
+
+    Succeeds when no session holds the attempt, when `client` already holds it, or when the
+    holder has been silent for longer than `stale_after` seconds. Returns the previous holder
+    as (client, seen_at) when the claim succeeded by taking over, None for a fresh or renewed
+    claim, and False when another live session holds the attempt.
+    """
+    with db() as connection:
+        previous = connection.execute(sql("SELECT client, seen_at FROM proctor_presence WHERE session_id = ?"),
+                                      (session_id,)).fetchone()
+        claimed = connection.execute(sql("""
+            INSERT INTO proctor_presence (session_id, client, seen_at) VALUES (?, ?, ?)
+            ON CONFLICT (session_id) DO UPDATE SET client = excluded.client, seen_at = excluded.seen_at
+            WHERE proctor_presence.client = excluded.client OR proctor_presence.seen_at < ?
+        """), (session_id, client, now, now - stale_after)).rowcount
+    if not claimed:
+        return False
+    if previous and previous[0] != client:
+        return (previous[0], previous[1])
+    return None
+
+
+def release_presence(session_id, client):
+    with db() as connection:
+        connection.execute(sql("DELETE FROM proctor_presence WHERE session_id = ? AND client = ?"), (session_id, client))
 
 
 def integrity_events(session_id):

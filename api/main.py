@@ -519,6 +519,14 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
             raise HTTPException(422, "Turn on your camera, improve the lighting and enter full screen.")
         if not (payload.mic_ok and payload.vision_ok and payload.single_display and payload.extensions_checked):
             raise HTTPException(422, "Complete the microphone, camera, display and extension checks.")
+        if not (payload.mic_live and payload.screen_shared):
+            raise HTTPException(422, "Keep your microphone on and share your entire screen to continue.")
+        now = time.time()
+        claim = store.claim_presence(key, payload.client, now, proctoring.PRESENCE_STALE)
+        if claim is False:
+            blocked_second_session(key, access, request)
+            raise HTTPException(409, "This assessment is already open in another browser or device. "
+                                     "Continue there, or close it and wait a minute before starting here.")
         media = []
         if record["stage"] == "setup":
             if not payload.consent:
@@ -533,6 +541,9 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
         else:
             if state["state"] == "active":
                 proctoring.register(record, proctoring.Incident(id=str(uuid.uuid4()), kind="window_left"), time.time())
+            if claim and state.get("client") != payload.client:
+                event(record, "Assessment moved to a new browser session after the previous one stopped responding",
+                      silent_seconds=round(now - claim[1]))
             if record["stage"] != "disqualified":
                 proctoring.resume(record, payload.client)
                 event(record, "Proctor checks restored")
@@ -544,15 +555,33 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
     raise HTTPException(409, "The check changed in another window. Try again.")
 
 
+def blocked_second_session(key, access, request):
+    """Record a refused second session against the attempt. It adds a warning but never pauses the live session."""
+    for _ in range(4):
+        record = session(key, access, request)
+        if record["stage"] not in proctoring.ACTIVE_STAGES or record["proctor"]["state"] != "active":
+            return
+        if not proctoring.register(record, proctoring.Incident(id=str(uuid.uuid4()), kind="duplicate_session"), time.time()):
+            return
+        if store.save_session(record, notify_completion=record["stage"] == "disqualified"):
+            return
+
+
 @app.post("/v1/sessions/{key}/proctor/heartbeat")
 def proctor_heartbeat(key: str, payload: proctoring.BrowserCheck, request: Request, access: CandidateKey = None):
     record = session(key, access, request)
     state = record.get("proctor")
-    if (not state or state["state"] != "active" or state["client"] != payload.client
-            or record["stage"] not in proctoring.ACTIVE_STAGES or time.time() >= record["deadline"]
+    live = (state and record["stage"] in proctoring.ACTIVE_STAGES and time.time() < record["deadline"]
+            and state.get("client") == payload.client)
+    if live:
+        # The holder keeps its claim while paused, so a paused tab is never taken over.
+        if store.claim_presence(key, payload.client, time.time(), proctoring.PRESENCE_STALE) is False:
+            raise HTTPException(423, "This assessment continued in another browser session.")
+    if (not live or state["state"] != "active"
             or not proctoring.valid_pass(record, request, allow_expired=True)
-            or not (payload.camera and payload.fullscreen and payload.visible)):
-        raise HTTPException(423, "Recheck the camera and full screen to continue.")
+            or not (payload.camera and payload.fullscreen and payload.visible
+                    and payload.mic_live and payload.screen_shared)):
+        raise HTTPException(423, "Recheck the camera, microphone, screen sharing and full screen to continue.")
     return {"pass": proctoring.issue(record)}
 
 
@@ -1202,5 +1231,7 @@ def review_signal(session_id: str, incident_id: str, payload: IncidentReview, re
         raise HTTPException(422, "Include your reason for this decision.")
     target.setdefault("reviews", []).append({"decision": payload.decision, "reason": payload.reason.strip(),
                                              "at": time.time(), "by": reviewer["id"], "name": reviewer["name"]})
+    if payload.decision == "cleared" and proctoring.void(record, incident_id, reviewer, time.time()):
+        event(record, "Warning removed after review", incident_id=incident_id, reviewer=reviewer["name"])
     save(record)
     return view({**record, "report": report}, evaluator=True)

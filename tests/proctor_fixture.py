@@ -13,5 +13,6 @@ def photo(reverse=False, size=(640, 480)):
 
 
 def checks():
-    return dict(mic_ok=True, vision_ok=True, single_display=True, extensions_checked=True, room_checked=True,
-                room=photo(), desk=photo(True))
+    return dict(mic_ok=True, mic_live=True, screen_shared=True, vision_ok=True, single_display=True,
+                extensions_checked=True, room_checked=True, room=photo(), desk=photo(True),
+                selfie=photo(), id_photo=photo(True))

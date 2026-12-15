@@ -13,17 +13,23 @@ from typing import Annotated, Literal
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
 
-RETURN_LIMIT = 2
-FLAG_LIMIT = 5
+# A candidate receives up to WARNING_LIMIT warnings. The next confirmed violation ends the attempt.
+WARNING_LIMIT = 5
+FLAG_LIMIT = WARNING_LIMIT
 PASS_SECONDS = 40
-IMAGE_RETENTION_DAYS = 30
+IMAGE_RETENTION_DAYS = int(os.getenv("PROOFLOOP_EVIDENCE_RETENTION_DAYS", "30"))
 ACTIVE_STAGES = ("build", "debug")
 LABELS = {
     "tab_hidden": "Switched tabs or hid the assessment page",
     "window_left": "Left the full-screen assessment",
     "extra_display": "An additional display was detected",
     "monitor_lost": "Local camera checks stopped",
-    "camera_lost": "Camera stopped providing video",
+    "camera_lost": "Camera was turned off or stopped providing video",
+    "mic_lost": "Microphone was turned off or muted",
+    "screen_share_lost": "Screen sharing stopped",
+    "duplicate_session": "The assessment was opened in another tab or device",
+    "connection_lost": "Internet connection was interrupted",
+    "background_noise": "Sustained voices or noise near the candidate",
     "text_insert": "Blocked a paste, drop, or automated text insertion",
     "clipboard": "Blocked an attempt to copy or cut assessment content",
     "typing_burst": "Unusually fast typing reported",
@@ -31,14 +37,26 @@ LABELS = {
     "background": "Sustained movement behind the candidate",
     "devtools_shortcut": "Developer Tools shortcut attempted",
     "face_missing": "Face out of the camera frame",
-    "multiple_faces": "More than one face in the camera frame",
+    "multiple_faces": "More than one person in the camera frame",
     "head_turned": "Sustained head turn away from the camera",
-    "phone_visible": "Possible phone visible in the camera frame",
+    "phone_visible": "Phone visible in the camera frame",
     "material_visible": "Possible book or printed text visible in the camera frame",
 }
+Kind = Literal[
+    "extra_display", "monitor_lost", "tab_hidden", "window_left", "camera_lost", "mic_lost", "screen_share_lost",
+    "duplicate_session", "connection_lost", "background_noise", "text_insert", "clipboard", "typing_burst", "lighting",
+    "background", "devtools_shortcut", "face_missing", "multiple_faces", "head_turned", "phone_visible", "material_visible",
+]
 WINDOW_EXITS = {"tab_hidden", "window_left"}
-PAUSE = WINDOW_EXITS | {"camera_lost", "extra_display", "monitor_lost"}
-COUNTED = WINDOW_EXITS | {"text_insert"}
+# Signals that stop work until the candidate restores the required setup.
+PAUSE = WINDOW_EXITS | {"camera_lost", "mic_lost", "screen_share_lost", "extra_display", "monitor_lost"}
+# Signals that add a warning. Everything else is recorded for reviewer judgement only.
+COUNTED = WINDOW_EXITS | {"text_insert", "phone_visible", "multiple_faces", "face_missing", "camera_lost",
+                          "mic_lost", "screen_share_lost", "duplicate_session"}
+# A continuous episode reports once. These windows stop a burst of reports for the same episode
+# from adding several warnings, while a new episode a few seconds later still counts.
+COUNTED_COOLDOWN = 8
+REVIEW_COOLDOWN = 60
 
 
 class BrowserCheck(BaseModel):
@@ -49,24 +67,29 @@ class BrowserCheck(BaseModel):
     visible: bool
     lighting_ok: bool
     mic_ok: bool = False
+    mic_live: bool = False
+    screen_shared: bool = False
+    online: bool = True
     vision_ok: bool = False
     single_display: bool = False
     extensions_checked: bool = False
     room_checked: bool = False
     room: str = Field(default="", max_length=320000)
     desk: str = Field(default="", max_length=320000)
+    selfie: str = Field(default="", max_length=320000)
+    id_photo: str = Field(default="", max_length=320000)
 
 
 class Incident(BaseModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}$")
-    kind: Literal[
-        "extra_display", "monitor_lost", "tab_hidden", "window_left", "camera_lost", "text_insert", "clipboard", "typing_burst", "lighting", "background",
-        "devtools_shortcut", "face_missing", "multiple_faces", "head_turned", "phone_visible", "material_visible",
-    ]
+    kind: Kind
     image: str | None = Field(default=None, max_length=144000)
     frames: list[Annotated[str, Field(max_length=32000)]] = Field(default_factory=list, max_length=12)
     characters: int | None = Field(default=None, ge=1, le=5000)
-    milliseconds: int | None = Field(default=None, ge=1, le=60000)
+    milliseconds: int | None = Field(default=None, ge=1, le=3_600_000)
+    # Browser time (epoch milliseconds) when the signal was first observed.
+    observed_at: int | None = Field(default=None, ge=0)
+    confidence: float | None = Field(default=None, ge=0, le=1)
 
 
 def enabled():
@@ -77,12 +100,16 @@ def initial():
     return {"state": "setup", "exits": 0, "flags": 0}
 
 
+def warnings_left(state):
+    return max(0, WARNING_LIMIT - state["flags"])
+
+
 def status(record):
     state = record.get("proctor")
     if not state:
         return None
     return {"state": state["state"], "exits": state["exits"], "flags": state["flags"],
-            "return_limit": RETURN_LIMIT, "flag_limit": FLAG_LIMIT,
+            "flag_limit": FLAG_LIMIT, "warnings_left": warnings_left(state),
             "reason": state.get("reason"), "retention_days": IMAGE_RETENTION_DAYS,
             "last_incident": state.get("last_incident"), "window_closes": state.get("window_closes"),
             **({"start_opens": state["start_opens"], "start_closes": state["start_closes"],
@@ -157,13 +184,27 @@ def decode_frame(data, max_side):
         return clean
 
 
+def identity_required():
+    return os.getenv("PROOFLOOP_IDENTITY_CHECK", "1") != "0"
+
+
+# Another session may take over an attempt only after the holder has been silent this long.
+# Heartbeats arrive every 10 seconds, so a live tab never goes stale.
+PRESENCE_STALE = PASS_SECONDS + 5
+
+
 def room_evidence(record, payload, now):
     check_start_window(record, now)
     if not payload.room_checked:
         raise HTTPException(422, "Finish the room and desk checks.")
+    entries = [("Room", "Room check", payload.room), ("Desk", "Desk check", payload.desk)]
+    if identity_required():
+        if not payload.selfie or not payload.id_photo:
+            raise HTTPException(422, "Capture your face photo and your photo ID to verify your identity.")
+        entries += [("Face", "Identity photo", payload.selfie), ("ID", "Photo ID", payload.id_photo)]
     photos = []
     previous = None
-    for label, data in (("Room", payload.room), ("Desk", payload.desk)):
+    for label, title, data in entries:
         try:
             frame = decode_frame(data, 960)
             if min(frame.size) < 200 or max(frame.size) < 400:
@@ -173,7 +214,7 @@ def room_evidence(record, payload, now):
             if stats.stddev[0] < 9 or not 32 < stats.mean[0] < 235:
                 raise ValueError()
             if previous and ImageStat.Stat(ImageChops.difference(previous, preview)).mean[0] < 6:
-                raise HTTPException(422, "Use separate views of your room and desk.")
+                raise HTTPException(422, "Use a separate photo for each check.")
             previous = preview
             output = io.BytesIO()
             frame.save(output, "JPEG", quality=78)
@@ -181,8 +222,10 @@ def room_evidence(record, payload, now):
             raise HTTPException(422, f"Retake the {label.lower()} photo in good light.") from None
         uid = secrets.token_hex(16)
         photos.append((uid, base64.b64encode(output.getvalue()).decode(), now + IMAGE_RETENTION_DAYS * 86400))
-        record["events"].append({"type": label + " check", "incident_id": uid, "has_image": True,
-                                 "setup_photo": True, "client_reported": True, "at": now})
+        record["events"].append({"type": title, "incident_id": uid, "has_image": True, "setup_photo": True,
+                                 "identity": label in ("Face", "ID"), "client_reported": True, "at": now})
+    if identity_required():
+        record["proctor"]["identity"] = {"state": "pending", "submitted_at": now}
     return photos
 
 
@@ -202,14 +245,38 @@ def recording(frames):
         return None
 
 
+def observed_time(incident, now):
+    """Browser observation time in seconds, trusted only within a plausible window."""
+    if incident.observed_at is None:
+        return None
+    seconds = incident.observed_at / 1000
+    return seconds if now - 900 <= seconds <= now + 5 else None
+
+
+def suppressed(events, incident, now):
+    if incident.kind in PAUSE and incident.kind in COUNTED:
+        # A pause is suppressed by the paused state itself; only guard against a duplicate
+        # delivery of the same episode reported through two channels.
+        window = 3
+    else:
+        window = COUNTED_COOLDOWN if incident.kind in COUNTED else REVIEW_COOLDOWN
+    return any(row.get("incident_kind") == incident.kind and row["at"] > now - window for row in events)
+
+
+def terminate(record, reason, now):
+    state = record["proctor"]
+    state.update(state="disqualified", reason=reason)
+    record.update(stage="disqualified", ended_at=now, completion_reason="integrity_limit", operation=None)
+    record["events"].append({"type": "Assessment terminated", "reason": reason, "at": now,
+                             "warnings": state["flags"], "termination": True})
+
+
 def register(record, incident, now):
     state = record["proctor"]
     events = record["events"]
     if state["state"] != "active" or any(row.get("incident_id") == incident.id for row in events):
         return False
-    if incident.kind not in PAUSE and any(row.get("incident_kind") == incident.kind and
-                                          row["at"] > now - (5 if incident.kind in COUNTED else 90)
-                                          for row in events):
+    if suppressed(events, incident, now):
         return False
     counted = incident.kind in COUNTED
     evidence = image_data(incident.image)
@@ -220,19 +287,38 @@ def register(record, incident, now):
         media.append(("clip-" + incident.id, clip, expiry))
     details = {"incident_id": incident.id, "incident_kind": incident.kind, "counted": counted,
                "has_clip": bool(clip), "has_image": bool(evidence), "client_reported": True, "at": now,
-               "type": LABELS[incident.kind], "revision_id": record["revisions"][-1]["id"]}
+               "type": LABELS[incident.kind], "revision_id": record["revisions"][-1]["id"],
+               "sequence": sum(1 for row in events if row.get("incident_kind")) + 1}
+    if (observed := observed_time(incident, now)) is not None:
+        details["observed_at"] = observed
+    if incident.confidence is not None:
+        details["confidence"] = round(incident.confidence, 3)
     if incident.kind == "typing_burst" and incident.characters and incident.milliseconds:
         details.update(characters=incident.characters, milliseconds=incident.milliseconds)
+    if incident.kind in ("connection_lost", "background_noise", "face_missing") and incident.milliseconds:
+        details["milliseconds"] = incident.milliseconds
     events.append(details)
-    state["last_incident"] = {"id": incident.id, "kind": incident.kind, "label": details["type"], "counted": counted}
     state["flags"] += int(counted)
     state["exits"] += int(incident.kind in WINDOW_EXITS)
-    if state["exits"] > RETURN_LIMIT or state["flags"] >= FLAG_LIMIT:
-        reason = (f"{details['type']} after using both returns."
-                  if state["exits"] > RETURN_LIMIT else "The candidate reached the integrity flag limit.")
-        state.update(state="disqualified", reason=reason)
-        record.update(stage="disqualified", ended_at=now, completion_reason="integrity_limit", operation=None)
-        events.append({"type": "Assessment disqualified", "reason": reason, "at": now})
+    if counted:
+        details["warning"] = state["flags"]
+    state["last_incident"] = {"id": incident.id, "kind": incident.kind, "label": details["type"], "counted": counted,
+                              "warning": details.get("warning"), "at": now}
+    if state["flags"] > WARNING_LIMIT:
+        terminate(record, f"{details['type']}. This was violation {state['flags']} after "
+                          f"{WARNING_LIMIT} warnings.", now)
     elif incident.kind in PAUSE:
         state.update(state="paused", reason=LABELS[incident.kind])
     return media or True
+
+
+def void(record, incident_id, reviewer, now):
+    """Remove the warning of a counted incident a reviewer confirmed as a false positive."""
+    target = next((row for row in record["events"] if row.get("incident_id") == incident_id), None)
+    if not target or not target.get("counted") or target.get("voided"):
+        return False
+    target["voided"] = {"by": reviewer["id"], "name": reviewer["name"], "at": now}
+    state = record.get("proctor") or {}
+    if state and record["stage"] != "disqualified":
+        state["flags"] = max(0, state["flags"] - 1)
+    return True

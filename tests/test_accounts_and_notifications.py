@@ -349,7 +349,8 @@ class IdentityAndMailTests(unittest.TestCase):
         for _ in range(2):
             result = candidate.post(path + "/incident", headers=access, json=payload)
             self.assertEqual(result.status_code, 200, result.text)
-            self.assertEqual(result.json()["session"]["proctor"]["flags"], 0)
+            # A phone is a counted warning. The replayed delivery must not add a second one.
+            self.assertEqual(result.json()["session"]["proctor"]["flags"], 1)
         alerts = [row for row in self.jobs() if row[0] == "phone_review"]
         self.assertCountEqual([row[1] for row in alerts], [reviewer_email, revoked_email])
         self.assertEqual(set(alerts[0][2]), {"workspace_id", "drive_id"})
