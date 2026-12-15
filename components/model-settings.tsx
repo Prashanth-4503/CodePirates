@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { KeyRound, Cpu } from "lucide-react";
+import { KeyRound, Cpu, ExternalLink, LockKeyhole } from "lucide-react";
 import { request } from "./types";
 import { ErrorBox } from "./ui";
 import { DoodleLoading } from "./doodle-loading";
@@ -15,7 +15,8 @@ export function ModelSettings() {
   const [key, change] = useState("");
   const [error, fail] = useState("");
   const [notice, notify] = useState("");
-  const [busy, wait] = useState(false);
+  const [pending, setPending] = useState<"check" | "save" | "reset">();
+  const busy = !!pending;
   function load(data: Config) {
     setConfig(data);
     choose(data.model);
@@ -25,7 +26,7 @@ export function ModelSettings() {
   async function apply(action: "reset" | "check" | "save") {
     if (!config || busy) return;
     if (action === "reset" && !window.confirm("Remove this workspace key and restore platform defaults? Active attempts using this key will lose access.")) return;
-    wait(true);
+    setPending(action);
     fail("");
     notify("");
     try {
@@ -36,7 +37,7 @@ export function ModelSettings() {
       notify(action === "check" ? "Groq lists this model for the selected key. Nothing was saved." :
         action === "save" ? "Workspace settings saved." : "Platform defaults restored.");
     } catch (e) { fail((e as Error).message); }
-    finally { wait(false); }
+    finally { setPending(undefined); }
   }
   return <>
     <div className="dash-heading"><div><h1>AI settings</h1>
@@ -44,35 +45,60 @@ export function ModelSettings() {
     </div></div>
     <ErrorBox error={error} />
     {!config ? !error && <DoodleLoading label="Loading AI settings…" /> :
-    <div className="team-grid">
+    <div className="model-settings">
       <section className="dash-card">
-        <div className="dash-card-title"><h2>Model &amp; access</h2><Cpu size={20}/></div>
+        <div className="dash-card-title">
+          <h2><Cpu size={18} />Model &amp; access</h2>
+        </div>
         <fieldset disabled={busy} className="model-form" onChange={() => { notify(""); fail(""); }}>
-          <label>Generation model<select value={model} onChange={e => choose(e.target.value)}>
-            {config.models.map(m => <option key={m} value={m}>{m}</option>)}
-          </select></label>
-          <label>{config.suffix ? "Replace workspace key" : "Use your own Groq key"}
-            <input type="password" autoComplete="new-password" maxLength={204} placeholder={config.suffix ? "Keep •••• " + config.suffix : "Optional · gsk_…"} value={key} onChange={e => change(e.target.value)} />
+          <label>Generation model
+            <select value={model} onChange={e => choose(e.target.value)}>
+              {config.models.map(m => <option key={m} value={m}>{m}</option>)}
+            </select>
           </label>
-          <small>Keys are encrypted on the server. Checking access requests the model list without sending candidate data.</small>
-          <div>
-            <button className="studio-btn quiet" onClick={() => apply("check")}>Check access</button>
-            <button className="studio-btn dark" onClick={() => apply("save")}>{busy ? "Working…" : "Verify & save"}</button>
+          <label>{config.suffix ? "Replace workspace key" : "Groq API key"}
+            <input type="password" autoComplete="new-password" maxLength={204}
+              placeholder={config.suffix ? "Blank keeps current key" : config.configured ? "Blank uses platform key" : "Enter your Groq API key"}
+              value={key} onChange={e => change(e.target.value)} />
+          </label>
+          <small><LockKeyhole size={15} />Keys are encrypted on the server. Access checks only request the model list from Groq.</small>
+          {notice && <p role="status">{notice}</p>}
+          <div className="model-actions">
+            <button className="studio-btn quiet" onClick={() => apply("check")}>
+              {pending === "check" ? "Checking…" : "Check access"}
+            </button>
+            <button className="studio-btn accent" onClick={() => apply("save")}>
+              {pending === "save" ? "Saving…" : "Verify & save"}
+            </button>
           </div>
-          <span role="status">{notice}</span>
         </fieldset>
       </section>
-      <section className="dash-card model-info">
-        <div className="dash-card-title"><h2>Current connection</h2><KeyRound size={19}/></div>
-        <strong>{config.configured ? config.suffix ? "Workspace key · •••• " + config.suffix : "Platform key" : "Key required"}</strong>
-        <p>{config.model}</p>
-        {!!config.updated && <small>Updated {new Date(config.updated * 1000).toLocaleString()}</small>}
-        <hr />
-        <p>Attempts keep the model and key source they started with. Key replacements take effect immediately. Avoid changes during an event.</p>
-        <p>Quota and charges apply to the selected Groq account. Laya runs separately and never uses this key.</p>
-        <a href="https://console.groq.com/settings/limits" target="_blank" rel="noreferrer" className="table-link">View Groq limits ↗</a>
-        {!!config.revision && <p><button className="table-link" disabled={busy} onClick={() => apply("reset")}>Restore platform defaults</button></p>}
+      <section className="dash-card">
+        <div className="dash-card-title">
+          <h2><KeyRound size={18} />Current connection</h2>
+        </div>
+        <div className="model-info">
+          <dl>
+            <div><dt>Provider</dt><dd>Groq</dd></div>
+            <div><dt>Model</dt><dd>{config.model}</dd></div>
+            <div><dt>API key</dt><dd>{config.configured ? config.suffix ? "Workspace · •••• " + config.suffix : "Platform key" : "Key required"}</dd></div>
+            {!!config.updated && <div><dt>Updated</dt><dd>{new Date(config.updated * 1000).toLocaleString(undefined, {dateStyle:"medium", timeStyle:"short"})}</dd></div>}
+          </dl>
+          <p>Active attempts keep their model and key source. Replacing a key takes effect immediately.</p>
+          <p>Groq quotas and charges apply to the selected account. Laya runs separately.</p>
+          <a href="https://console.groq.com/settings/limits" target="_blank" rel="noreferrer" className="table-link">
+            View Groq limits <ExternalLink size={14} />
+          </a>
+        </div>
       </section>
+      {!!config.revision && <div className="model-reset">
+        <div><strong>Workspace defaults</strong>
+          <p>Restoring defaults removes the workspace key and can interrupt active attempts.</p>
+        </div>
+        <button className="studio-btn quiet" disabled={busy} onClick={() => apply("reset")}>
+          {pending === "reset" ? "Restoring…" : "Restore platform defaults"}
+        </button>
+      </div>}
     </div>}
   </>;
 }
