@@ -1,4 +1,5 @@
 import { APIError, Sandbox } from "@vercel/sandbox";
+import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 const port = 8765;
@@ -11,8 +12,8 @@ const bootCommand =
   "set -euo pipefail; " +
   "root=/vercel/sandbox/proofloop; " +
   'if [ ! -d "$root/.git" ]; then git init -q "$root"; git -C "$root" remote add origin "$PROOFLOOP_REPOSITORY"; fi; ' +
-  'if [ "$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || true)" != "$PROOFLOOP_RELEASE" ]; then ' +
-  'git -C "$root" fetch --quiet --depth 1 origin "$PROOFLOOP_RELEASE"; git -C "$root" checkout --quiet --detach FETCH_HEAD; fi; ' +
+  'if [ "$(git -C "$root" rev-parse --verify HEAD 2>/dev/null || true)" != "$PROOFLOOP_COMMIT" ]; then ' +
+  'git -C "$root" fetch --quiet --depth 1 origin "$PROOFLOOP_COMMIT"; git -C "$root" checkout --quiet --detach FETCH_HEAD; fi; ' +
   'cd "$root"; exec bash "$PROOFLOOP_START_SCRIPT"';
 
 type Host = { baseUrl: string; token?: string; region?: string; expiresAt?: number; sandbox?: boolean };
@@ -42,7 +43,35 @@ async function health(baseUrl: string, token: string) {
   }
 }
 
-async function ensureSandbox(release: string, token: string, races: boolean) {
+// These only choose and address the sandbox from this server, and a change to
+// the race release must not restart the assessment API.
+const hostOnlySettings = new Set([
+  "PROOFLOOP_VERCEL_SANDBOX",
+  "PROOFLOOP_SOURCE_SHA",
+  "PROOFLOOP_RACE_SOURCE_SHA",
+]);
+
+function forwardedSettings(races: boolean) {
+  const settings: Record<string, string> = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (!name.startsWith("PROOFLOOP_") || value == null || hostOnlySettings.has(name)) continue;
+    // The race service never received the assessment API's credentials.
+    if (races && /SECRET|TOKEN|KEY|PASSWORD|INVITATION/.test(name)) continue;
+    settings[name] = value;
+  }
+  return settings;
+}
+
+async function ensureSandbox(commit: string, token: string, races: boolean) {
+  const settings = forwardedSettings(races);
+  // A running API only reads its environment at boot, and the sandbox restarts
+  // only when /health reports another release. Keyed by the proxy token so the
+  // identity never reveals a setting, even a short secret.
+  const digest = createHmac("sha256", token)
+    .update(JSON.stringify(Object.entries(settings).sort(([a], [b]) => (a < b ? -1 : 1))))
+    .digest("hex")
+    .slice(0, 12);
+  const release = commit + "-" + digest;
   const options = {
     name: races ? raceName : assessmentName,
     ...(races ? { region: raceRegion } : {}),
@@ -82,7 +111,9 @@ async function ensureSandbox(release: string, token: string, races: boolean) {
       cmd: "flock",
       args: ["-n", "/tmp/proofloop-api.lock", "bash", "-c", bootCommand],
       env: {
+        ...settings,
         PROOFLOOP_REPOSITORY: repository,
+        PROOFLOOP_COMMIT: commit,
         PROOFLOOP_RELEASE: release,
         PROOFLOOP_PROXY_TOKEN: token,
         PROOFLOOP_RUNTIME_REGION: sandbox.region,
