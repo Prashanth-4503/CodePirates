@@ -151,7 +151,7 @@ def review_counts(record):
 
 def review_required(record):
     reviews = review_counts(record)
-    return not record.get("decision") and bool(reviews["pending_reviews"] or reviews["escalations"])
+    return not record.get("decision") and bool(reviews["pending_reviews"] or reviews["escalations"] or record.get("regression_review"))
 
 
 def excluded(record):

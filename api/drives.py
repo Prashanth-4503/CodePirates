@@ -554,7 +554,7 @@ def redeem(payload, request, response, initialize):
             elif now < opens:
                 raise HTTPException(403, "Check-in has not opened yet.")
             elif not fair:
-                record["deadline"] = min(record["deadline"], closes)
+                record.update(deadline=min(record["deadline"], closes), window_closes=closes)
             if not member_id:
                 record["checkin_device"] = device
             if member_id:
