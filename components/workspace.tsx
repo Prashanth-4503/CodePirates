@@ -309,7 +309,7 @@ export function Workspace({
   );
   const proctor = useAssessmentProctor({
     sid, access, status: session.proctor, monitored: session.stage === "setup" || (active && !timedOut),
-    onSession: receive,
+    candidate: session.candidate, onSession: receive,
   });
   const latestPass = useRef(proctor.pass);
   latestPass.current = proctor.pass;

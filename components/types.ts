@@ -116,11 +116,13 @@ export type ProctorStatus = {
   state: "setup" | "active" | "paused" | "disqualified";
   exits: number;
   flags: number;
-  return_limit: number;
+  /** Warnings allowed; the next counted violation ends the attempt. */
   flag_limit: number;
+  warnings_left?: number;
+  identity?: "verified" | "review" | "approved" | "rejected" | null;
   reason?: string | null;
   retention_days: number;
-  last_incident?: { id: string; kind: string; label: string; counted: boolean } | null;
+  last_incident?: { id: string; kind: string; label: string; counted: boolean; warning?: number | null; at?: number } | null;
 };
 export type Counts = { passed: number; total: number };
 export type Run = {

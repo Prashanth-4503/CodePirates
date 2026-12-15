@@ -41,18 +41,20 @@ LABELS = {
     "head_turned": "Sustained head turn away from the camera",
     "phone_visible": "Phone visible in the camera frame",
     "material_visible": "Possible book or printed text visible in the camera frame",
+    "identity_mismatch": "The person on camera did not match the registered face",
 }
 Kind = Literal[
     "extra_display", "monitor_lost", "tab_hidden", "window_left", "camera_lost", "mic_lost", "screen_share_lost",
     "duplicate_session", "connection_lost", "background_noise", "text_insert", "clipboard", "typing_burst", "lighting",
     "background", "devtools_shortcut", "face_missing", "multiple_faces", "head_turned", "phone_visible", "material_visible",
+    "identity_mismatch",
 ]
 WINDOW_EXITS = {"tab_hidden", "window_left"}
 # Signals that stop work until the candidate restores the required setup.
 PAUSE = WINDOW_EXITS | {"camera_lost", "mic_lost", "screen_share_lost", "extra_display", "monitor_lost"}
 # Signals that add a warning. Everything else is recorded for reviewer judgement only.
 COUNTED = WINDOW_EXITS | {"text_insert", "phone_visible", "multiple_faces", "face_missing", "camera_lost",
-                          "mic_lost", "screen_share_lost", "duplicate_session"}
+                          "mic_lost", "screen_share_lost", "duplicate_session", "identity_mismatch"}
 # A continuous episode reports once. These windows stop a burst of reports for the same episode
 # from adding several warnings, while a new episode a few seconds later still counts.
 COUNTED_COOLDOWN = 8
@@ -78,6 +80,10 @@ class BrowserCheck(BaseModel):
     desk: str = Field(default="", max_length=320000)
     selfie: str = Field(default="", max_length=320000)
     id_photo: str = Field(default="", max_length=320000)
+    # Results of the in-browser identity checks. Only these numbers leave the browser, never embeddings.
+    face_distance: float | None = Field(default=None, ge=0, le=2)
+    liveness: bool = False
+    id_name_match: bool = False
 
 
 class Incident(BaseModel):
@@ -110,6 +116,7 @@ def status(record):
         return None
     return {"state": state["state"], "exits": state["exits"], "flags": state["flags"],
             "flag_limit": FLAG_LIMIT, "warnings_left": warnings_left(state),
+            "identity": (state.get("identity") or {}).get("state"),
             "reason": state.get("reason"), "retention_days": IMAGE_RETENTION_DAYS,
             "last_incident": state.get("last_incident"), "window_closes": state.get("window_closes"),
             **({"start_opens": state["start_opens"], "start_closes": state["start_closes"],
@@ -225,8 +232,31 @@ def room_evidence(record, payload, now):
         record["events"].append({"type": title, "incident_id": uid, "has_image": True, "setup_photo": True,
                                  "identity": label in ("Face", "ID"), "client_reported": True, "at": now})
     if identity_required():
-        record["proctor"]["identity"] = {"state": "pending", "submitted_at": now}
+        record["proctor"]["identity"] = identity_outcome(payload, now)
     return photos
+
+
+# Same thresholds as lib/face-identity.ts.
+FACE_MATCH = 0.5
+FACE_MISMATCH = 0.6
+
+
+def identity_outcome(payload, now):
+    """Auto-verify only a clear match; anything uncertain goes to a reviewer, never silently passes."""
+    reasons = []
+    if not payload.liveness:
+        reasons.append("Liveness check not completed")
+    if payload.face_distance is None:
+        reasons.append("No face found on the ID")
+    elif payload.face_distance > FACE_MISMATCH:
+        reasons.append("Face did not match the ID photo")
+    elif payload.face_distance > FACE_MATCH:
+        reasons.append("Face match was uncertain")
+    if not payload.id_name_match:
+        reasons.append("Name on the ID was not readable or did not match")
+    return {"state": "review" if reasons else "verified", "reasons": reasons, "submitted_at": now,
+            "face_distance": None if payload.face_distance is None else round(payload.face_distance, 3),
+            "liveness": payload.liveness, "name_match": payload.id_name_match}
 
 
 def recording(frames):

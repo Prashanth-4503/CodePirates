@@ -20,7 +20,11 @@ const models = [
   },
 ];
 
-await Promise.all(["models", "vision", "ocr"].map((directory) =>
+// Face identity models ship inside the MIT-licensed @vladmandic/face-api package.
+const faceModels = ["tiny_face_detector_model", "face_landmark_68_tiny_model", "face_recognition_model", "ssd_mobilenetv1_model"]
+  .flatMap((name) => [name + ".bin", name + "-weights_manifest.json"]);
+
+await Promise.all(["models", "vision", "ocr", "faces"].map((directory) =>
   mkdir(proctorAssets + "/" + directory, { recursive: true }),
 ));
 
@@ -29,6 +33,8 @@ await Promise.all([
   cp("node_modules/tesseract.js/dist/worker.min.js", proctorAssets + "/ocr/worker.min.js"),
   cp("node_modules/tesseract.js/dist/worker.min.js.LICENSE.txt", proctorAssets + "/ocr/worker.min.js.LICENSE.txt"),
   cp("node_modules/tesseract.js-core/LICENSE", proctorAssets + "/ocr/LICENSE"),
+  cp("node_modules/@vladmandic/face-api/LICENSE", proctorAssets + "/faces/LICENSE"),
+  ...faceModels.map((file) => cp("node_modules/@vladmandic/face-api/model/" + file, proctorAssets + "/faces/" + file)),
   cp("node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz", proctorAssets + "/ocr/eng.traineddata.gz"),
   ...["lstm", "simd-lstm", "relaxedsimd-lstm"].map((variant) => {
     const name = "tesseract-core-" + variant + ".wasm.js";

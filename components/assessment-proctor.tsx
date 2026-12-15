@@ -1,26 +1,40 @@
 "use client";
 
-import { Camera, Check, CircleAlert, Expand, ShieldCheck, X } from "lucide-react";
+import { Camera, Check, CircleAlert, Expand, IdCard, Mic, MonitorUp, ScanFace, ShieldCheck, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { request, RequestError, type ProctorStatus, type Session } from "./types";
 import { ErrorBox } from "./ui";
 import { isDeveloperToolsShortcut, type SceneSignal } from "../lib/proctor-signals";
-import { useProctorVision } from "./assessment-proctor-vision";
+import { useProctorVision, type SignalDetails } from "./assessment-proctor-vision";
 import { microphoneTest, photoCanvas } from "../lib/room-check";
+import { monitorMicrophone, requestScreenShare, trackLive, watchTrack, type MicrophoneMonitor } from "../lib/proctor-devices";
+import { faceDistance, idPortrait, livenessChallenge, MISMATCH_DISTANCE, nameMatches, readFace, readFaces } from "../lib/face-identity";
 import { DoodleLoading, CheckBuddy } from "./doodle-loading";
 import "./assessment-proctor.css";
 
-type Signal = "extra_display" | "monitor_lost" | SceneSignal | "tab_hidden" | "window_left" | "camera_lost" | "text_insert" | "clipboard" | "typing_burst" | "lighting" | "background" | "devtools_shortcut";
-type Incident = { id: string; kind: Signal; frames?: string[]; image?: string; characters?: number; milliseconds?: number };
+type Signal = SceneSignal | "extra_display" | "monitor_lost" | "tab_hidden" | "window_left" | "camera_lost" | "mic_lost"
+  | "screen_share_lost" | "duplicate_session" | "connection_lost" | "background_noise" | "text_insert" | "clipboard"
+  | "typing_burst" | "lighting" | "background" | "devtools_shortcut";
+type Incident = {
+  id: string; kind: Signal; frames?: string[]; image?: string; characters?: number; milliseconds?: number;
+  observed_at?: number; confidence?: number;
+};
 type Pending = { incident: Incident; pass: string };
 type Checks = { camera: boolean; bright: boolean; steady: boolean };
+type Identity = { selfie?: string; idPhoto?: string; distance?: number; liveness?: boolean; nameMatch?: boolean };
+
+// Mirrors COUNTED in api/proctoring.py. Each of these adds a warning.
+const COUNTED = new Set<Signal>(["tab_hidden", "window_left", "text_insert", "phone_visible", "multiple_faces",
+  "face_missing", "camera_lost", "mic_lost", "screen_share_lost", "duplicate_session", "identity_mismatch"]);
 
 const pauseNotices: Partial<Record<Signal, string>> = {
   extra_display: "Disconnect the additional display before returning.",
   monitor_lost: "Reconnect your camera to restore the local checks.",
   tab_hidden: "The assessment tab was hidden. Keep it visible and re-enter full screen to continue.",
   window_left: "The assessment window was left. Re-enter full screen to continue.",
-  camera_lost: "Your camera video stopped. Reconnect your camera to continue.",
+  camera_lost: "Your camera was turned off or stopped. Reconnect your camera to continue.",
+  mic_lost: "Your microphone was turned off or muted. Reconnect it to continue.",
+  screen_share_lost: "Screen sharing stopped. Share your entire screen again to continue.",
 };
 const incidentGuidance: Record<string, string> = {
   extra_display: "Use a single display.",
@@ -28,17 +42,23 @@ const incidentGuidance: Record<string, string> = {
   tab_hidden: "Keep this tab visible until you finish.",
   window_left: "Keep this window focused and in full screen.",
   camera_lost: "Keep your camera connected and turned on.",
+  mic_lost: "Keep your microphone connected and unmuted.",
+  screen_share_lost: "Keep sharing your entire screen until you finish.",
+  duplicate_session: "Use only this tab for the assessment.",
+  connection_lost: "Your work was kept. Stay on a stable connection.",
+  background_noise: "Work in a quiet room, alone.",
   text_insert: "Type your prompt directly in the assessment.",
   clipboard: "Keep assessment content in this window.",
   typing_burst: "Use your keyboard to type prompts directly.",
   lighting: "Face a light and avoid a bright window behind you.",
   background: "Choose a spot with a steady background.",
   devtools_shortcut: "Use the workspace controls during the assessment.",
-  face_missing: "Move back into the camera guide.",
-  multiple_faces: "Keep one person in the camera frame.",
+  face_missing: "Stay in front of the camera.",
+  multiple_faces: "Only you may be in the camera frame.",
   head_turned: "Face the assessment screen.",
-  phone_visible: "Move your phone out of the camera frame.",
+  phone_visible: "Put your phone away, out of reach.",
   material_visible: "Clear books and printed materials from the camera frame.",
+  identity_mismatch: "Only the registered candidate may take this assessment.",
 };
 const emptyChecks = { camera: false, bright: false, steady: true };
 type BrowserCheck = {
@@ -47,6 +67,9 @@ type BrowserCheck = {
   lighting_ok: boolean;
   fullscreen: boolean;
   visible: boolean;
+  mic_live: boolean;
+  screen_shared: boolean;
+  online: boolean;
 };
 
 function cameraChecks(video: HTMLVideoElement, canvas: HTMLCanvasElement, previous: number[]) {
@@ -92,6 +115,12 @@ function snapshot(video: HTMLVideoElement | null, width = 360) {
   return jpeg?.length <= 58_000 ? jpeg : undefined;
 }
 
+function jpegOf(canvas: HTMLCanvasElement) {
+  const jpeg = canvas.toDataURL("image/jpeg", .76).split(",")[1];
+  if (jpeg.length > 320000) throw new Error("Use a smaller image or retake in better light.");
+  return jpeg;
+}
+
 async function enterFullScreen() {
   if (document.fullscreenElement) return;
   let timer: number | undefined;
@@ -107,22 +136,40 @@ async function enterFullScreen() {
   }
 }
 
+function storedClient(key: string) {
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = crypto.randomUUID();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
 export function useAssessmentProctor({
-  sid, access, status, monitored, onSession,
+  sid, access, status, monitored, candidate, onSession,
 }: {
   sid: string;
   access: string;
   status?: ProctorStatus;
   monitored: boolean;
+  candidate: string;
   onSession: (session: Session) => void;
 }) {
   const [consent, setConsent] = useState(status?.state !== "setup");
   const [micLevel, setMicLevel] = useState(0);
   const [mic, setMic] = useState(false);
+  const [screenShared, setScreenShared] = useState(false);
   const [confirmed, confirm] = useState(false);
   const [extended, setExtended] = useState<boolean>();
   const [photos, setPhotos] = useState({room: "", desk: ""});
+  const [identity, setIdentity] = useState<Identity>({});
+  const [instruction, setInstruction] = useState("");
   const [unsaved, setUnsaved] = useState(0);
+  const [offline, setOffline] = useState(false);
+  const [elsewhere, setElsewhere] = useState(false);
   const frames = useRef<string[]>([]);
   const retries = useRef(new Map<string, Pending>());
   const [checks, setChecks] = useState<Checks>(emptyChecks);
@@ -132,7 +179,12 @@ export function useAssessmentProctor({
   const [notice, setNotice] = useState("");
   const video = useRef<HTMLVideoElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
+  const screen = useRef<MediaStream | null>(null);
+  const detachCamera = useRef<(() => void) | null>(null);
+  const microphone = useRef<MicrophoneMonitor | null>(null);
+  const registered = useRef<Float32Array | null>(null);
   const cachedFrame = useRef<string | undefined>(undefined);
+  const clientKey = "proofloop-client-" + sid;
   const client = useRef("");
   const lastPass = useRef("");
   const recheck = useRef(true);
@@ -141,12 +193,17 @@ export function useAssessmentProctor({
   const inFlight = useRef<Promise<void> | null>(null);
   const pendingImage = useRef<Pending | null>(null);
   const recentSignals = useRef<Partial<Record<Signal, number>>>({});
+  const offlineSince = useRef(0);
   const typing = useRef<{ count: number; at: number }[]>([]);
   const receive = useRef(onSession);
   receive.current = onSession;
+  const flagRef = useRef<(kind: Signal, details?: SignalDetails & Pick<Incident, "characters">) => void>(() => {});
   const proofKey = "proofloop-proctor-" + sid;
+  const faceKey = "proofloop-face-" + sid;
   const monitoredAttempt = Boolean(status && monitored);
-  const guarded = monitoredAttempt && (!pass || status?.state !== "active");
+  const guarded = monitoredAttempt && (elsewhere || !pass || status?.state !== "active");
+
+  if (!client.current && typeof window !== "undefined") client.current = storedClient(clientKey);
 
   const setVideo = useCallback((element: HTMLVideoElement | null) => {
     video.current = element;
@@ -154,6 +211,8 @@ export function useAssessmentProctor({
   }, []);
 
   const stopCamera = useCallback(() => {
+    detachCamera.current?.();
+    detachCamera.current = null;
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
@@ -161,15 +220,31 @@ export function useAssessmentProctor({
     cachedFrame.current = undefined;
   }, []);
 
+  const stopScreen = useCallback(() => {
+    const current = screen.current;
+    screen.current = null;
+    current?.getTracks().forEach(track => track.stop());
+    setScreenShared(false);
+  }, []);
+
   useEffect(() => {
     mounted.current = monitoredAttempt;
-    if (monitoredAttempt) return () => { mounted.current = false; stopCamera(); };
+    if (monitoredAttempt) return () => { mounted.current = false; stopCamera(); stopScreen(); };
     stopCamera();
+    stopScreen();
     retries.current.clear();
     lastPass.current = "";
     pendingImage.current = null;
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-  }, [monitoredAttempt, stopCamera]);
+  }, [monitoredAttempt, stopCamera, stopScreen]);
+
+  // The registered face survives a refresh of this tab only. It is never uploaded.
+  useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(faceKey);
+      if (saved) registered.current = Float32Array.from(JSON.parse(saved) as number[]);
+    } catch { /* A missing face reference only disables the continuous identity check. */ }
+  }, [faceKey]);
 
   const enableCamera = useCallback(async () => {
     if (transitioning.current) return;
@@ -191,8 +266,8 @@ export function useAssessmentProctor({
     try {
       audio = new AudioContext();
       const camera = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 15 }, facingMode: "user" },
       });
       if (!mounted.current) {
         camera.getTracks().forEach(track => track.stop());
@@ -200,6 +275,13 @@ export function useAssessmentProctor({
       }
       stream.current = camera;
       if (video.current) video.current.srcObject = camera;
+      const track = camera.getVideoTracks()[0];
+      // React within about two seconds when the camera is switched off, instead of waiting
+      // for six missed quality samples.
+      if (track) detachCamera.current = watchTrack(track, () => {
+        setChecks(emptyChecks);
+        flagRef.current("camera_lost");
+      });
       setPending("Say a few words to check your microphone…");
       setMicLevel(0);
       const heard = await microphoneTest(camera, audio, setMicLevel);
@@ -215,6 +297,31 @@ export function useAssessmentProctor({
     }
   }, [stopCamera]);
 
+  const shareScreen = useCallback(async () => {
+    if (transitioning.current) return;
+    transitioning.current = true;
+    setError("");
+    setPending("Choose “Entire screen” in the browser dialog…");
+    try {
+      const shared = await requestScreenShare();
+      screen.current?.getTracks().forEach(track => track.stop());
+      screen.current = shared;
+      setScreenShared(true);
+      const track = shared.getVideoTracks()[0];
+      track.addEventListener("ended", () => {
+        if (screen.current !== shared) return;
+        screen.current = null;
+        setScreenShared(false);
+        flagRef.current("screen_share_lost");
+      });
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      transitioning.current = false;
+      setPending("");
+    }
+  }, []);
+
   const browserCheck = useCallback((): BrowserCheck => ({
     client: client.current,
     camera: Boolean(stream.current?.getVideoTracks().some(track => track.readyState === "live" && !track.muted) &&
@@ -222,6 +329,9 @@ export function useAssessmentProctor({
     lighting_ok: true,
     fullscreen: Boolean(document.fullscreenElement),
     visible: !document.hidden && document.hasFocus(),
+    mic_live: trackLive(stream.current?.getAudioTracks()[0]),
+    screen_shared: trackLive(screen.current?.getVideoTracks()[0]),
+    online: navigator.onLine,
   }), []);
 
   const send = useCallback(async (item: Pending, keepalive = false) => {
@@ -250,14 +360,18 @@ export function useAssessmentProctor({
     } catch { /* An unavailable browser store must not stop recovery. */ }
   }, [proofKey, readPending]);
 
-  const flag = useCallback((kind: Signal, details?: Pick<Incident, "characters" | "milliseconds" | "image">, keepalive = false) => {
+  const flag = useCallback((kind: Signal, details?: SignalDetails & Pick<Incident, "characters">, keepalive = false) => {
     if (!monitoredAttempt || recheck.current || !lastPass.current) return;
     const now = Date.now();
     const pauseNotice = pauseNotices[kind];
-    if (!pauseNotice && now - (recentSignals.current[kind] ?? 0) < (kind === "text_insert" ? 5500 : 95000)) return;
+    // Detectors already report once per episode. This guard only absorbs duplicate deliveries
+    // of the same moment from two listeners; the server applies the authoritative cooldown.
+    const gap = pauseNotice ? 0 : COUNTED.has(kind) ? 3000 : 60_000;
+    if (gap && now - (recentSignals.current[kind] ?? 0) < gap) return;
     recentSignals.current[kind] = now;
     const incident: Incident = {
       kind, id: crypto.randomUUID(), ...details,
+      observed_at: details?.observed_at ?? now,
       image: details?.image || snapshot(video.current) || cachedFrame.current,
     };
     const clip = [...frames.current];
@@ -277,15 +391,17 @@ export function useAssessmentProctor({
       } catch { /* The server also detects a new window on resume. */ }
     }
     const delivery = send(item, keepalive).then(() => clearPending(incident.id)).catch(() => {
-      if (!pauseNotice && mounted.current && retries.current.size < 12) {
+      if (!pauseNotice && mounted.current && retries.current.size < 24) {
         retries.current.set(incident.id, item);
         setUnsaved(retries.current.size);
       }
-      if (pauseNotice) setNotice("The assessment is paused. Reconnect to save the incident and recheck your camera.");
+      if (pauseNotice) setNotice("The assessment is paused. Reconnect to save the incident and recheck your setup.");
     });
     if (pauseNotice) inFlight.current = delivery;
   }, [clearPending, monitoredAttempt, proofKey, send]);
+  flagRef.current = flag;
 
+  // Queued incidents are retried until they reach the server, including after a disconnect.
   useEffect(() => {
     if (!monitoredAttempt || !unsaved) return;
     let busy = false;
@@ -313,21 +429,107 @@ export function useAssessmentProctor({
     return () => { window.clearInterval(tick); frames.current = []; };
   }, [guarded, monitoredAttempt]);
 
+  // The microphone stays open for the whole attempt and is analysed locally, never recorded.
+  useEffect(() => {
+    if (!monitoredAttempt || !mic || !stream.current) return;
+    const monitor = monitorMicrophone(stream.current, {
+      lost: () => { setMic(false); flagRef.current("mic_lost"); },
+      noise: ({ since, milliseconds }) => flagRef.current("background_noise", { observed_at: since, milliseconds }),
+    });
+    microphone.current = monitor;
+    return () => { monitor.stop(); microphone.current = null; };
+  }, [mic, monitoredAttempt]);
+
+  // One tab per attempt in this browser. A duplicated tab is blocked at once; another browser
+  // or device is refused by the server while this session keeps sending heartbeats.
+  useEffect(() => {
+    if (!monitoredAttempt || typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("proofloop-attempt-" + sid);
+    const tab = crypto.randomUUID();
+    const openedAt = performance.timeOrigin + performance.now();
+    let owner = true;
+    channel.onmessage = ({ data }) => {
+      if (data?.type === "hello" && data.tab !== tab && owner && data.openedAt > openedAt) {
+        channel.postMessage({ type: "taken", to: data.tab });
+        flagRef.current("duplicate_session");
+      } else if (data?.type === "taken" && data.to === tab) {
+        owner = false;
+        setElsewhere(true);
+        // A duplicated tab copies session storage. Give this tab its own identity so the server
+        // can tell the two apart.
+        try { sessionStorage.removeItem(clientKey); } catch { /* ignored */ }
+        client.current = crypto.randomUUID();
+      }
+    };
+    channel.postMessage({ type: "hello", tab, openedAt });
+    return () => channel.close();
+  }, [clientKey, monitoredAttempt, sid]);
+
+  // Offline periods are measured and logged on reconnect. Queued signals and the prompt draft
+  // are kept locally and synchronised when the connection returns.
+  const wentOffline = useCallback(() => {
+    if (!offlineSince.current) offlineSince.current = Date.now();
+    setOffline(true);
+  }, []);
+  const cameOnline = useCallback(() => {
+    const since = offlineSince.current;
+    offlineSince.current = 0;
+    setOffline(false);
+    if (since && Date.now() - since >= 3000) {
+      flagRef.current("connection_lost", { observed_at: since, milliseconds: Math.min(3_600_000, Date.now() - since) });
+    }
+  }, []);
+  useEffect(() => {
+    if (!monitoredAttempt) return;
+    if (!navigator.onLine) wentOffline();
+    window.addEventListener("offline", wentOffline);
+    window.addEventListener("online", cameOnline);
+    return () => { window.removeEventListener("offline", wentOffline); window.removeEventListener("online", cameOnline); };
+  }, [cameOnline, monitoredAttempt, wentOffline]);
+
   const scene = useProctorVision({
     video,
-    running: monitoredAttempt && checks.camera,
+    running: monitoredAttempt && checks.camera && !elsewhere,
     useSignals: !guarded,
     capture: snapshot,
     report: flag,
   });
   const { face } = scene;
 
+  // Continuous identity: compare the live face with the registered one every few seconds.
+  useEffect(() => {
+    if (!monitoredAttempt || guarded) return;
+    let misses = 0;
+    let busy = false;
+    const timer = window.setInterval(async () => {
+      const reference = registered.current;
+      if (busy || !reference || document.hidden || !video.current || video.current.readyState < 2) return;
+      busy = true;
+      try {
+        const live = await readFace(video.current);
+        if (live.count === 1 && live.descriptor) {
+          const distance = faceDistance(reference, live.descriptor);
+          misses = distance > MISMATCH_DISTANCE ? misses + 1 : 0;
+          if (misses === 2) flagRef.current("identity_mismatch", { confidence: Math.min(1, distance), image: snapshot(video.current) });
+        }
+      } catch { /* Identity models unavailable: other checks continue. */ } finally {
+        busy = false;
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [guarded, monitoredAttempt]);
+
   const scanReady = Boolean(checks.camera && scene.scan.current && !scene.unavailable && !scene.loading && face);
   const setup = status?.state === "setup";
-  const nextStep = !consent ? "Read and accept the camera notice below." :
+  const identityDone = Boolean(identity.selfie && identity.idPhoto);
+  const nextStep = elsewhere ? "This assessment is open in another tab. Continue there." :
+    !consent ? "Read and accept the monitoring notice below." :
     !checks.camera || !mic ? "Check your camera and microphone. Speak when prompted." :
+    !screenShared ? "Share your entire screen." :
     extended ? "Disconnect extra displays." :
     !scanReady ? "Wait for the camera checks to finish loading." :
+    setup && !identity.selfie ? "Register your face. You’ll be asked to turn your head." :
+    setup && !identity.idPhoto ? "Hold your government photo ID up to the camera, or upload a photo of it." :
     setup && !photos.room ? "Capture or upload your room photo." :
     setup && !photos.desk ? "Capture or upload your desk photo." :
     !checks.bright ? "Improve the lighting in front of you." :
@@ -351,11 +553,62 @@ export function useAssessmentProctor({
       const canvas = await photoCanvas(file ?? video.current);
       const issues = await scene.scan.current(canvas, part === "desk");
       if (issues.length) throw new Error(issues.join(" "));
-      const jpeg = canvas.toDataURL("image/jpeg", .76).split(",")[1];
-      if (jpeg.length > 320000) throw new Error("Use a smaller image or retake in better light.");
-      setPhotos(last => ({ ...last, [part]: jpeg }));
+      setPhotos(last => ({ ...last, [part]: jpegOf(canvas) }));
     } catch (e) {
       setError((e as Error).message || "Could not read this photo. Try again.");
+    } finally {
+      transitioning.current = false;
+      setPending("");
+    }
+  }
+
+  async function registerFace() {
+    const input = video.current;
+    if (transitioning.current || !input || !scene.faces.current || !consent) return;
+    transitioning.current = true;
+    setError("");
+    setIdentity(last => ({ ...last, selfie: undefined, liveness: undefined, distance: undefined, idPhoto: undefined }));
+    setPending("Registering your face…");
+    try {
+      const canvas = await photoCanvas(input);
+      const position = scene.faces.current(canvas).position;
+      if (position === "multiple") throw new Error("Only you should be in view.");
+      if (position !== "positioned") throw new Error("Center your face in the guide and look at the screen.");
+      const reading = await readFace(canvas);
+      if (reading.count !== 1 || !reading.descriptor) throw new Error("We couldn't read your face clearly. Face a light and try again.");
+      setPending("Liveness check…");
+      const live = await livenessChallenge(input, setInstruction);
+      if (!live.passed) throw new Error("Follow the head-turn instructions on screen to finish the liveness check.");
+      registered.current = reading.descriptor;
+      try { sessionStorage.setItem(faceKey, JSON.stringify(Array.from(reading.descriptor))); } catch { /* ignored */ }
+      setIdentity(last => ({ ...last, selfie: jpegOf(canvas), liveness: true }));
+    } catch (e) {
+      setError((e as Error).message || "Face registration failed. Try again.");
+    } finally {
+      setInstruction("");
+      transitioning.current = false;
+      setPending("");
+    }
+  }
+
+  async function captureId(file?: File) {
+    if (transitioning.current || !video.current || !registered.current || !scene.read.current) return;
+    transitioning.current = true;
+    setError("");
+    setIdentity(last => ({ ...last, idPhoto: undefined, distance: undefined, nameMatch: undefined }));
+    setPending("Checking your photo ID locally…");
+    try {
+      const canvas = await photoCanvas(file ?? video.current);
+      const portrait = idPortrait(await readFaces(canvas, { detailed: true }));
+      if (!portrait) throw new Error("We couldn't find the photo on your ID. Hold it closer, photo side to the camera, without glare.");
+      const { text } = await scene.read.current(canvas);
+      setIdentity(last => ({
+        ...last, idPhoto: jpegOf(canvas),
+        distance: faceDistance(registered.current!, portrait.descriptor),
+        nameMatch: nameMatches(candidate, text),
+      }));
+    } catch (e) {
+      setError((e as Error).message || "Could not read this ID. Try again.");
     } finally {
       transitioning.current = false;
       setPending("");
@@ -380,14 +633,20 @@ export function useAssessmentProctor({
         await send(queued);
         clearPending(queued.incident.id);
       }
-      client.current ||= crypto.randomUUID();
       const result = await request<{ session: Session; pass?: string }>(sid + "/proctor/ready", {
         method: "POST", access,
         data: { ...browserCheck(), consent, lighting_ok: checks.bright, mic_ok: mic, vision_ok: scanReady,
-          single_display: !extended, extensions_checked: confirmed, ...(setup ? { ...photos, room_checked: true } : {}) },
+          single_display: !extended, extensions_checked: confirmed,
+          ...(setup ? {
+            ...photos, room_checked: true, selfie: identity.selfie, id_photo: identity.idPhoto,
+            face_distance: identity.distance ?? null, liveness: Boolean(identity.liveness), id_name_match: Boolean(identity.nameMatch),
+          } : {}) },
         signal: AbortSignal.timeout(15_000),
       });
-      if (result.pass) setPhotos({room:"", desk:""});
+      if (result.pass) {
+        setPhotos({room:"", desk:""});
+        setIdentity(last => ({ liveness: last.liveness }));
+      }
       lastPass.current = result.pass || "";
       recheck.current = !result.pass;
       setPass(result.pass || "");
@@ -400,7 +659,7 @@ export function useAssessmentProctor({
       transitioning.current = false;
       setPending("");
     }
-  }, [access, browserCheck, checks, clearPending, consent, confirmed, extended, flag, mic, photos, ready, readPending, scanReady, send, setup, sid]);
+  }, [access, browserCheck, checks, clearPending, consent, confirmed, extended, flag, identity, mic, photos, ready, readPending, scanReady, send, setup, sid]);
 
   useEffect(() => {
     if (!monitoredAttempt) return;
@@ -462,7 +721,7 @@ export function useAssessmentProctor({
       const camera = browserCheck().camera;
       if (!camera || !source) {
         setChecks(emptyChecks);
-        if (++lost >= 6) flag("camera_lost");
+        if (++lost >= 3) flag("camera_lost");
         return;
       }
       lost = 0;
@@ -480,29 +739,42 @@ export function useAssessmentProctor({
     return () => window.clearInterval(timer);
   }, [browserCheck, flag, monitoredAttempt]);
 
+  // Heartbeats renew the proctor pass and hold this browser's claim on the attempt. They also
+  // run while paused, so a paused attempt cannot be taken over from another device.
   useEffect(() => {
-    if (!monitoredAttempt || !pass) return;
+    if (!monitoredAttempt || !status || status.state === "setup" || elsewhere) return;
     let busy = false;
     let cancelled = false;
+    let failures = 0;
     async function heartbeat() {
-      if (busy || recheck.current || !navigator.onLine || !lastPass.current) return;
+      if (busy || !navigator.onLine) return;
       const checks = browserCheck();
-      if (!checks.visible || !checks.fullscreen || !checks.camera) return;
+      const active = !recheck.current && Boolean(lastPass.current);
+      if (active && (!checks.visible || !checks.fullscreen || !checks.camera)) return;
       busy = true;
       try {
         const result = await request<{ pass: string }>(sid + "/proctor/heartbeat", {
           method: "POST", access, data: checks, proctor: lastPass.current,
           signal: AbortSignal.timeout(9000),
         });
+        failures = 0;
+        if (offlineSince.current) cameOnline();
         if (!cancelled && !recheck.current) {
           lastPass.current = result.pass;
           setPass(result.pass);
         }
       } catch (failure) {
-        if (!cancelled && failure instanceof RequestError && failure.status === 423) {
-          recheck.current = true;
-          setPass("");
-          setNotice("Recheck your setup to continue.");
+        if (failure instanceof RequestError && failure.status) {
+          failures = 0;
+          if (offlineSince.current) cameOnline();
+          if (!cancelled && active && failure.status === 423) {
+            recheck.current = true;
+            setPass("");
+            setNotice(failure.message || "Recheck your setup to continue.");
+          }
+        } else if (++failures >= 2) {
+          // The browser may still report online while the network is unreachable.
+          wentOffline();
         }
       } finally {
         busy = false;
@@ -511,7 +783,7 @@ export function useAssessmentProctor({
     const timer = window.setInterval(heartbeat, 10_000);
     window.addEventListener("online", heartbeat);
     return () => { cancelled = true; window.clearInterval(timer); window.removeEventListener("online", heartbeat); };
-  }, [access, browserCheck, monitoredAttempt, pass, sid]);
+  }, [access, browserCheck, cameOnline, elsewhere, monitoredAttempt, sid, status, wentOffline]);
 
   const recordTyping = (characters: number) => {
     if (!monitoredAttempt || characters <= 0) return;
@@ -522,7 +794,11 @@ export function useAssessmentProctor({
     if (total >= 70 && elapsed >= 150) flag("typing_burst", { characters: total, milliseconds: elapsed });
   };
 
-  return { ready, nextStep, scanReady, confirmed, confirm, micLevel, mic, extended, photos, inspect, unsaved, guarded, pass, checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping };
+  return {
+    ready, nextStep, scanReady, confirmed, confirm, micLevel, mic, extended, photos, inspect, unsaved, guarded, pass,
+    checks, face, scene, setVideo, enableCamera, consent, setConsent, pending, error, notice, enter, flag, recordTyping,
+    screenShared, shareScreen, identity, registerFace, captureId, instruction, offline, elsewhere,
+  };
 }
 
 export function AssessmentProctor({
@@ -546,30 +822,61 @@ export function AssessmentProctor({
     day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
   });
   const checking = proctor.guarded;
-  const returns = Math.max(0, status.return_limit - status.exits);
   const setup = status.state === "setup";
   const incident = status.last_incident;
   const showIncident = incident && incident.id !== dismissedIncident;
-  const lastFlag = status.flags === status.flag_limit - 1;
+  const warningsLeft = status.warnings_left ?? Math.max(0, status.flag_limit - status.flags);
+  const finalWarning = status.flags >= status.flag_limit;
+  const identity = proctor.identity;
+  const idVerdict = identity.distance === undefined ? "" :
+    identity.distance <= 0.5 && identity.nameMatch ? "ID matches your face" : "ID captured · a reviewer will confirm it";
   const faceFeedback = proctor.face === "multiple" ? "Keep one person in view"
     : proctor.face === "adjust" ? "Move closer and center your face"
     : proctor.face === "missing" ? "Face out of frame"
     : proctor.face === "turned" ? "Face the assessment screen"
     : proctor.face === "positioned" ? "Face centered" : "Center your face in the guide";
+  if (proctor.elsewhere) {
+    return (
+      <section className="proctor-check" aria-label="Assessment integrity">
+        <div className="proctor-detail">
+          <span className="proctor-eyebrow"><ShieldCheck size={17} /> Already open</span>
+          <h1>This assessment is open in another tab</h1>
+          <p>Each attempt runs in one browser tab only. Close this tab and continue in the original one.
+            Opening the attempt twice has been recorded.</p>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className={checking ? "proctor-check" : "proctor-strip"} aria-label="Assessment integrity">
       <div className="proctor-preview">
       <div className="proctor-camera">
         <video ref={proctor.setVideo} autoPlay playsInline muted aria-label="Your live camera preview" />
         {proctor.checks.camera ? <span className="proctor-frame" aria-hidden="true" /> : <CheckBuddy />}
+        {proctor.instruction && <p className="proctor-instruction" role="status">{proctor.instruction}</p>}
       </div>
-            {setup && proctor.checks.camera && proctor.consent && <div className="room-photos">
-              <p>Take or upload two current photos without people. Clear phones, notes, calendars and loose items.</p>
+            {setup && proctor.checks.camera && proctor.consent && proctor.screenShared && <div className="room-photos">
+              <p>Register your face and photo ID, then take two current photos without people. Clear phones, notes, calendars and loose items.</p>
+              <div>
+                {identity.selfie && <img alt="Registered face" src={"data:image/jpeg;base64," + identity.selfie} />}
+                <strong><ScanFace size={15} /> Face {identity.selfie && "✓"}</strong>
+                <button type="button" disabled={!proctor.scanReady || !!proctor.pending} onClick={() => void proctor.registerFace()}>
+                  {identity.selfie ? "Register again" : "Register face"}
+                </button>
+              </div>
+              <div>
+                {identity.idPhoto && <img alt="Photo ID" src={"data:image/jpeg;base64," + identity.idPhoto} />}
+                <strong><IdCard size={15} /> Photo ID {identity.idPhoto && "✓"}</strong>
+                {idVerdict && <small>{idVerdict}</small>}
+                <button type="button" disabled={!identity.selfie || !!proctor.pending} onClick={() => void proctor.captureId()}>{identity.idPhoto ? "Retake" : "Capture"}</button>
+                <label>Upload<input type="file" aria-label="Upload photo ID" accept="image/jpeg,image/png,image/webp" disabled={!identity.selfie || !!proctor.pending}
+                  onChange={e => { const file = e.target.files?.[0]; if (file) void proctor.captureId(file); e.target.value = ""; }} /></label>
+              </div>
               {(["room","desk"] as const).map(part => <div key={part}>
                 {proctor.photos[part] && <img alt={part + " preview"} src={"data:image/jpeg;base64," + proctor.photos[part]} />}
                 <strong>{part === "room" ? "Room" : "Desk"} {proctor.photos[part] && "✓"}</strong>
-                <button type="button" disabled={!proctor.scanReady || !!proctor.pending} onClick={() => proctor.inspect(part)}>{proctor.photos[part] ? "Retake" : "Capture"}</button>
-                <label>Upload<input type="file" aria-label={"Upload " + part} accept="image/jpeg,image/png,image/webp" disabled={!proctor.scanReady || !!proctor.pending}
+                <button type="button" disabled={!proctor.scanReady || !identity.idPhoto || !!proctor.pending} onClick={() => proctor.inspect(part)}>{proctor.photos[part] ? "Retake" : "Capture"}</button>
+                <label>Upload<input type="file" aria-label={"Upload " + part} accept="image/jpeg,image/png,image/webp" disabled={!proctor.scanReady || !identity.idPhoto || !!proctor.pending}
                   onChange={e => { const file = e.target.files?.[0]; if (file) void proctor.inspect(part, file); e.target.value = ""; }} /></label>
               </div>)}
             </div>}
@@ -580,8 +887,8 @@ export function AssessmentProctor({
             <span className="proctor-eyebrow"><ShieldCheck size={17} /> {setup ? "System check" : "Assessment paused"}</span>
             <h1>{setup ? "Get your setup ready" : "Return to the assessment"}</h1>
             <p>{setup
-              ? "Use a desktop browser. Check your devices, show your room and desk, then return to your seat. Your timer starts in full screen."
-              : proctor.notice || status.reason || "The timer continues. Confirm your camera and full-screen setup to resume."}</p>
+              ? "Use a desktop browser. Check your devices, share your screen, verify your identity and show your room and desk. Your timer starts in full screen."
+              : proctor.notice || status.reason || "The timer continues. Confirm your camera, microphone, screen sharing and full screen to resume."}</p>
             {setup && status.window_closes && <p>All work stops at {localTime(status.window_closes)}, even if you start late.</p>}
             {setup && opens > 0 && status.start_closes && (
               <p role="status">{waiting ? `The assessment opens ${localTime(opens)}. ` : ""}
@@ -590,33 +897,40 @@ export function AssessmentProctor({
             )}
             {!setup && <p role="timer" aria-label="Time remaining">{remaining} remaining</p>}
           </>
-        ) : <strong><ShieldCheck size={16} /> Proctored · Silent incident recording on</strong>}
+        ) : <strong><ShieldCheck size={16} /> Proctored · camera, microphone and screen monitored</strong>}
+        {proctor.offline && (
+          <p className="proctor-offline" role="alert"><WifiOff size={15} /> Connection lost. Your work is kept on this device and will sync when you reconnect. Stay on this page.</p>
+        )}
         {!!proctor.unsaved && <p role="alert">Integrity notice pending. Reconnect and keep this tab open while we retry.</p>}
-        <ul className="proctor-checks" aria-label="Live camera checks">
+        <ul className="proctor-checks" aria-label="Live checks">
           <li data-ok={proctor.checks.camera}><Camera size={15} /> {proctor.checks.camera ? "Camera live" : "Camera off"}</li>
-          {checking && <>
-            <li data-ok={proctor.mic}>{proctor.mic ? "Mic checked · off" : "Mic check required"}</li>
+          <li data-ok={proctor.mic}><Mic size={15} /> {proctor.mic ? "Microphone on" : "Microphone check required"}</li>
+          <li data-ok={proctor.screenShared}><MonitorUp size={15} /> {proctor.screenShared ? "Screen shared" : "Screen not shared"}</li>
+          {checking && (
             <li data-ok={proctor.extended === false || (!proctor.extended && proctor.confirmed)}>{proctor.extended ? "Disconnect extra display" : proctor.extended === false ? "Single display" : "Single display · self-check"}</li>
-          </>}
+          )}
           {proctor.checks.camera && (
             <>
               <li data-ok={proctor.checks.bright}>{proctor.checks.bright ? "Lighting looks good" : "Face a light and avoid a bright window behind you"}</li>
               <li data-ok={proctor.checks.steady}>{proctor.checks.steady ? "Background stable" : "Movement in background"}</li>
               <li data-ok={proctor.face === "positioned"}>{faceFeedback}</li>
-              {proctor.scene.phone && <li>Possible phone in view</li>}
+              {proctor.scene.phone && <li data-ok={false}>Phone detected · put it away</li>}
               {proctor.scene.material && <li>Possible reading material in view</li>}
               {proctor.scene.loading && <li>Preparing local camera checks…</li>}
               {proctor.scene.unavailable && <li>Checks unavailable · enable graphics acceleration, reconnect or try another browser</li>}
             </>
           )}
         </ul>
-        <p className="proctor-counts">{returns} {returns === 1 ? "return" : "returns"} left · {status.flags}/{status.flag_limit} counted flags</p>
+        <p className="proctor-counts" data-final={finalWarning}>
+          {status.flags === 0 ? "No warnings" : `Warning ${Math.min(status.flags, status.flag_limit)} of ${status.flag_limit}`}
+          {" · "}{warningsLeft} {warningsLeft === 1 ? "warning" : "warnings"} left
+        </p>
         {showIncident && (
           <div className="proctor-incident" data-counted={incident.counted}>
             <div className="proctor-incident-message" role="alert">
               <CircleAlert size={17} aria-hidden="true" />
               <div>
-                <strong>{incident.counted ? "Integrity flag recorded" : "Logged for evaluator review"}</strong>
+                <strong>{incident.counted ? `Warning ${incident.warning ?? status.flags} of ${status.flag_limit}` : "Logged for reviewer"}</strong>
                 <p>{incident.label}. {incidentGuidance[incident.kind]}</p>
               </div>
             </div>
@@ -625,18 +939,16 @@ export function AssessmentProctor({
             </button>
           </div>
         )}
-        {(lastFlag || returns === 0) && (
-          <p className="proctor-last-chance" role="alert">
-            {lastFlag ? "The next counted flag will end your attempt." : "Another tab switch or window exit will end your attempt."}
-          </p>
+        {finalWarning && (
+          <p className="proctor-last-chance" role="alert">Final warning. The next violation ends your assessment.</p>
         )}
         {checking && (
           <>
-            {setup && <p className="check-policy">Camera loss pauses work for review without a flag. Leaving the window pauses work while the timer runs. A third exit or fifth counted flag ends the attempt. Contact the organizer if you need an alternative.</p>}
+            {setup && <p className="check-policy">You can receive {status.flag_limit} warnings. The next violation after that ends your attempt. Leaving full screen, switching tabs, a phone or another person in view, leaving the camera, turning off your camera or microphone, stopping screen sharing, pasting text, or opening the assessment elsewhere each count. Reviewers can remove a warning they find was a false alarm. Contact the organizer if you need an alternative.</p>}
             {setup && (
               <label className="proctor-consent">
                 <input type="checkbox" checked={proctor.consent} onChange={(event) => proctor.setConsent(event.target.checked)} />
-                <span>I agree to camera checks for people, phones and notes. The mic switches off after a local sound check. Reviewers can access my two setup photos, incident stills and up to 3 seconds of silent video per incident for {status.retention_days} days. I’ll remove private items before capture.</span>
+                <span>I agree to monitoring for this assessment. My camera is checked on this device for people, phones and notes, and my face is compared with my registration; face measurements never leave my device. My microphone is analysed for sustained noise and is never recorded. I share my entire screen; whether sharing is active is checked, and my screen is not recorded. Reviewers can access my registration face photo, photo ID, setup photos, incident stills and up to 3 seconds of silent video per incident for {status.retention_days} days, after which they are deleted. I’ll remove private items before capture.</span>
               </label>
             )}
             <label className="proctor-consent">
@@ -650,6 +962,9 @@ export function AssessmentProctor({
             <div className="proctor-actions">
               <button className="studio-btn quiet" type="button" disabled={!proctor.consent || !!proctor.pending} onClick={proctor.enableCamera}>
                 <Camera size={16} /> {proctor.checks.camera ? "Reconnect devices" : "Check camera and mic"}
+              </button>
+              <button className="studio-btn quiet" type="button" disabled={!proctor.consent || !proctor.checks.camera || !!proctor.pending} onClick={() => void proctor.shareScreen()}>
+                <MonitorUp size={16} /> {proctor.screenShared ? "Share again" : "Share entire screen"}
               </button>
               <button className="studio-btn accent" type="button" disabled={waiting || !proctor.ready || timedOut || !!proctor.pending} onClick={proctor.enter}>
                 {setup ? <Check size={16} /> : <Expand size={16} />} {waiting ? "Waiting for opening" : setup ? "Enter full screen and start" : "Re-enter full screen"}

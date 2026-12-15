@@ -60,7 +60,7 @@ export async function microphoneTest(stream: MediaStream, audio: AudioContext, o
     }
     return false;
   } finally {
-    stream.getAudioTracks().forEach(track => track.stop());
+    // The microphone stays on: it is monitored (never recorded) for the rest of the assessment.
     void audio.close();
   }
 }
