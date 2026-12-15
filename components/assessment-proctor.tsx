@@ -834,8 +834,14 @@ export function AssessmentProctor({
   const warningsLeft = status.warnings_left ?? Math.max(0, status.flag_limit - status.flags);
   const finalWarning = status.flags >= status.flag_limit;
   const identity = proctor.identity;
+  // Nothing is uploaded until the candidate starts, so never imply they must wait for a reviewer here.
+  const idIssue = identity.distance === undefined ? "" :
+    identity.distance > 0.5 ? "the photo on your ID didn’t clearly match your face"
+    : !identity.nameMatch ? "your name on the ID wasn’t readable" : "";
   const idVerdict = identity.distance === undefined ? "" :
-    identity.distance <= 0.5 && identity.nameMatch ? "ID matches your face" : "ID captured · a reviewer will confirm it";
+    !idIssue ? "ID matches your face · verified"
+    : `ID captured · ${idIssue}. You can continue and start; an organizer will confirm your ID. ` +
+      "Retake it closer, flat and without glare to verify it now.";
   const faceFeedback = proctor.face === "multiple" ? "Keep one person in view"
     : proctor.face === "adjust" ? "Move closer and center your face"
     : proctor.face === "missing" ? "Face out of frame"
