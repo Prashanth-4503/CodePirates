@@ -322,6 +322,71 @@ class IdentityAndMailTests(unittest.TestCase):
                 self.assertNotEqual(new["id"], sid)
                 self.assertEqual(len(owner.get("/v1/evaluation", params={"drive_id":invitation["id"]}).json()), 2)
 
+    def test_proctoring_review_dashboard_appeal_and_evidence_deletion(self):
+        owner, outsider, learner = [self.client() for _ in range(3)]
+        self.register_admin(owner, self.owner_email)
+        self.register_admin(outsider, "elsewhere-proctor@example.test")
+        invitation = owner.post("/v1/assessments", json=dict(
+            name="Ana Learner", email="ana@example.test", challenge_id="retry-scheduler")).json()
+        code = owner.get("/v1/drives/" + invitation["id"]).json()["roster"][0]["code"]
+        with patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"}):
+            attempt = learner.post("/v1/check-in/begin", json={"code": code}).json()
+        sid = attempt["session"]["id"]
+        path = "/v1/sessions/" + sid
+        access = {"X-Session-Key": attempt["access"]}
+        browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
+                   "visible": True, "lighting_ok": True, **checks(), "face_distance": 0.55, "liveness": True,
+                   "id_name_match": True}
+        ready = learner.post(path + "/proctor/ready", headers=access, json=browser)
+        self.assertEqual(ready.status_code, 200, ready.text)
+        self.assertEqual(ready.json()["session"]["proctor"]["identity"], "review")
+        access["X-ProofLoop-Proctor"] = ready.json()["pass"]
+
+        live = owner.get("/v1/proctoring/live").json()["attempts"]
+        self.assertEqual([row["id"] for row in live], [sid])
+        self.assertTrue(live[0]["connected"])
+        self.assertEqual(live[0]["candidate_email"], "ana@example.test")
+        self.assertEqual(outsider.get("/v1/proctoring/live").json()["attempts"], [])
+
+        review = "/v1/evaluation/" + sid
+        self.assertEqual(outsider.put(review + "/identity", json={"decision": "approved", "reason": "Matches ID"}).status_code, 404)
+        approved = owner.put(review + "/identity", json={"decision": "approved", "reason": "Matches ID photo"})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertEqual(owner.put(review + "/identity", json={"decision": "rejected", "reason": "Changed mind"}).status_code, 409)
+
+        now = time.time()
+        for index in range(6):
+            incident = {"id": str(uuid.uuid4()), "kind": "phone_visible", "image": photo()}
+            with patch("time.time", return_value=now + index * 10):
+                result = learner.post(path + "/proctor/incident", headers=access, json=incident).json()["session"]
+        self.assertEqual(result["stage"], "disqualified")
+
+        report = owner.get(review + "/security-report").json()
+        self.assertTrue(report["terminated"])
+        self.assertEqual(report["warnings"], 6)
+        self.assertEqual(report["by_kind"]["phone_visible"]["count"], 6)
+        self.assertEqual([row["warning"] for row in report["timeline"] if row["kind"] == "phone_visible"], [1, 2, 3, 4, 5, 6])
+        self.assertEqual(report["identity"]["state"], "approved")
+        self.assertEqual(outsider.get(review + "/security-report").status_code, 404)
+
+        self.assertEqual(learner.post(path + "/appeal", headers=access, json={"reason": "too short"}).status_code, 422)
+        appeal = learner.post(path + "/appeal", headers=access,
+                              json={"reason": "The phone detected was a black wallet on my desk, not a phone."})
+        self.assertEqual(appeal.status_code, 200, appeal.text)
+        self.assertEqual(learner.post(path + "/appeal", headers=access,
+                                      json={"reason": "Submitting the same appeal a second time."}).status_code, 409)
+        version = owner.get(review).json()["session_revision"]
+        resolved = owner.put(review + "/appeal", json={"decision": "overturned", "reason": "Clip shows a wallet", "version": version})
+        self.assertEqual(resolved.status_code, 200, resolved.text)
+        self.assertEqual(resolved.json()["decision"]["action"], "retest")
+
+        deleted = owner.delete(review + "/evidence")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertGreaterEqual(deleted.json()["deleted"], 6)
+        events = owner.get(review).json()["events"]
+        self.assertTrue(any(row["type"] == "Evidence deleted" for row in events))
+        self.assertEqual(owner.get(review + "/incidents/" + incident["id"] + "/image").status_code, 404)
+
     def test_phone_incident_alert_is_scoped_deduplicated_and_rechecks_staff(self):
         owner, evaluator, revoked, candidate, outsider = [self.client() for _ in range(5)]
         self.register_admin(owner, self.owner_email)

@@ -1165,22 +1165,26 @@ def decide_attempt(session_id: str, payload: AttemptDecision, request: Request):
         raise HTTPException(422, "An interrupted attempt cannot be scored. Offer a retest instead.")
     if len(payload.reason.strip()) < 5:
         raise HTTPException(422, "Provide a specific reason.")
+    commit_decision(record, session_id, payload.version, payload.action, payload.reason, user)
+    return view({**record, "report": report}, evaluator=True)
+
+
+def commit_decision(record, session_id, version, action, reason, user):
     now = int(time.time())
-    decision = dict(action=payload.action, reason=payload.reason.strip(), by=user["id"], name=user["name"], at=now)
-    if payload.action == "retest":
+    decision = dict(action=action, reason=reason.strip(), by=user["id"], name=user["name"], at=now)
+    if action == "retest":
         decision["replacement"] = identifier()
     record["decision"] = decision
-    event(record, "Attempt decision", action=payload.action, reviewer=user["name"], reason=decision["reason"])
+    event(record, "Attempt decision", action=action, reviewer=user["name"], reason=decision["reason"])
     with store.db() as connection:
         import json
         data = json.dumps({k: v for k, v in record.items() if k != "_revision"})
         if not connection.execute(store.sql("UPDATE sessions SET data=?, revision=revision+1 WHERE id=? AND revision=?"),
-                                  (data, session_id, payload.version)).rowcount:
+                                  (data, session_id, version)).rowcount:
             raise HTTPException(409, "This attempt changed. Reopen the scorecard.")
-        if payload.action == "retest":
+        if action == "retest":
             drives.reinvite(connection, record, user, now)
     record["_revision"] += 1
-    return view({**record, "report": report}, evaluator=True)
 
 
 @app.put("/v1/evaluation/{session_id}/rubric/{criterion_id}")
@@ -1235,3 +1239,117 @@ def review_signal(session_id: str, incident_id: str, payload: IncidentReview, re
         event(record, "Warning removed after review", incident_id=incident_id, reviewer=reviewer["name"])
     save(record)
     return view({**record, "report": report}, evaluator=True)
+
+
+def require_reviewer(request, admin=False):
+    reviewer = accounts.require(request, admin=admin)
+    if reviewer["role"] not in ("admin", "evaluator"):
+        raise HTTPException(403, "Workspace reviewers only.")
+    return reviewer
+
+
+class IdentityDecision(BaseModel):
+    decision: Literal["approved", "rejected"]
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@app.put("/v1/evaluation/{session_id}/identity")
+def review_identity(session_id: str, payload: IdentityDecision, request: Request):
+    """Reviewer check-in for identities the browser could not verify automatically."""
+    reviewer = require_reviewer(request)
+    record, report = review_record(request, None, session_id)
+    identity = (record.get("proctor") or {}).get("identity")
+    if not identity:
+        raise HTTPException(404, "This attempt has no identity check.")
+    if identity["state"] in ("approved", "rejected"):
+        raise HTTPException(409, "The identity was already reviewed.")
+    now = time.time()
+    identity.update(state=payload.decision, review={"by": reviewer["id"], "name": reviewer["name"], "at": now,
+                                                     "reason": payload.reason.strip()})
+    event(record, "Identity " + payload.decision, reviewer=reviewer["name"], reason=payload.reason.strip())
+    if payload.decision == "rejected" and record["stage"] in ("setup", *proctoring.ACTIVE_STAGES):
+        proctoring.terminate(record, "Identity could not be verified: " + payload.reason.strip(), now)
+    save(record, notify_completion=record["stage"] == "disqualified")
+    return view({**record, "report": report}, evaluator=True)
+
+
+@app.get("/v1/evaluation/{session_id}/security-report")
+def security_report(session_id: str, request: Request, key: AdminKey = None):
+    record, report = review_record(request, key, session_id)
+    return proctoring.security_report(record, report)
+
+
+@app.get("/v1/proctoring/live")
+def live_proctoring(request: Request, key: AdminKey = None):
+    """Attempts with a browser session seen in the last ten minutes, for the live dashboard."""
+    scope = workspace_scope(request, key)
+    now = time.time()
+    rows = [proctoring.live_row(record, seen_at, group, email, now)
+            for record, seen_at, group, email in store.live_attempts(scope, now - 600)]
+    return {"now": now, "attempts": rows}
+
+
+class Appeal(BaseModel):
+    reason: str = Field(min_length=20, max_length=2000)
+
+
+APPEAL_DAYS = 14
+
+
+@app.post("/v1/sessions/{key}/appeal")
+def submit_appeal(key: str, payload: Appeal, request: Request, access: CandidateKey = None):
+    record = session(key, access, request)
+    rejected = (record.get("decision") or {}).get("action") == "reject"
+    if record["stage"] != "disqualified" and not rejected:
+        raise HTTPException(409, "Only a terminated or rejected attempt can be appealed.")
+    if record.get("appeal"):
+        raise HTTPException(409, "An appeal was already submitted for this attempt.")
+    ended = record.get("ended_at") or (record.get("decision") or {}).get("at") or time.time()
+    if time.time() > ended + APPEAL_DAYS * 86400:
+        raise HTTPException(410, f"Appeals close {APPEAL_DAYS} days after the attempt ends.")
+    record["appeal"] = {"state": "open", "reason": payload.reason.strip(), "at": time.time()}
+    event(record, "Candidate appeal submitted")
+    save(record)
+    return view(record)
+
+
+class AppealDecision(BaseModel):
+    decision: Literal["upheld", "overturned"]
+    reason: str = Field(min_length=8, max_length=500)
+    version: int = Field(ge=0)
+
+
+@app.put("/v1/evaluation/{session_id}/appeal")
+def resolve_appeal(session_id: str, payload: AppealDecision, request: Request):
+    """Administrators resolve appeals. Overturning offers the candidate a fresh attempt."""
+    reviewer = require_reviewer(request, admin=True)
+    record, report = review_record(request, None, session_id)
+    appeal = record.get("appeal")
+    if not appeal:
+        raise HTTPException(404, "This attempt has no appeal.")
+    if appeal["state"] != "open" or record["_revision"] != payload.version:
+        raise HTTPException(409, "The appeal changed. Reopen the scorecard.")
+    appeal.update(state=payload.decision, resolution={"by": reviewer["id"], "name": reviewer["name"],
+                                                      "at": time.time(), "reason": payload.reason.strip()})
+    event(record, "Appeal " + payload.decision, reviewer=reviewer["name"], reason=payload.reason.strip())
+    if payload.decision == "overturned" and (not record.get("decision") or record["decision"]["action"] == "reject"):
+        commit_decision(record, session_id, payload.version, "retest", "Appeal overturned: " + payload.reason, reviewer)
+    else:
+        save(record)
+    return view({**record, "report": report}, evaluator=True)
+
+
+@app.delete("/v1/evaluation/{session_id}/evidence")
+def delete_evidence(session_id: str, request: Request):
+    """Deletes stored photos and clips for one attempt before the retention period ends."""
+    admin = require_reviewer(request, admin=True)
+    record, _ = review_record(request, None, session_id)
+    if record["stage"] in ("setup", *proctoring.ACTIVE_STAGES) and time.time() < record["deadline"]:
+        raise HTTPException(409, "Wait until the attempt has ended.")
+    removed = store.delete_incident_media(session_id)
+    for row in record["events"]:
+        if row.get("has_image") or row.get("has_clip"):
+            row.update(has_image=False, has_clip=False, evidence_deleted=True)
+    event(record, "Evidence deleted", reviewer=admin["name"], items=removed)
+    save(record)
+    return {"deleted": removed}

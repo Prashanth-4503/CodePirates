@@ -147,6 +147,7 @@ def initialize(probe=None):
             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
             client TEXT NOT NULL, seen_at DOUBLE PRECISION NOT NULL
         )""")
+        connection.execute("CREATE INDEX IF NOT EXISTS proctor_presence_seen ON proctor_presence (seen_at)")
         connection.execute("CREATE TABLE IF NOT EXISTS application_imports (id TEXT PRIMARY KEY)")
         if DATABASE_URL:
             connection.execute("ALTER TABLE assessment_jobs ENABLE ROW LEVEL SECURITY")
@@ -401,6 +402,40 @@ def claim_presence(session_id, client, now, stale_after):
     if previous and previous[0] != client:
         return (previous[0], previous[1])
     return None
+
+
+def live_attempts(workspace_id, since):
+    """Attempts with a browser session seen after `since`, newest first.
+
+    Only attempts that currently hold presence are loaded, so a dashboard poll stays cheap
+    however many past attempts the workspace has.
+    """
+    query = """
+        SELECT s.data, p.seen_at, d.name, i.candidate
+        FROM proctor_presence p JOIN sessions s ON s.id = p.session_id
+        JOIN session_workspaces scope ON scope.session_id = s.id
+        LEFT JOIN drives d ON d.id = scope.drive_id AND d.workspace_id = scope.workspace_id
+        LEFT JOIN drive_invites i ON i.drive_id = scope.drive_id AND i.session_id = s.id
+        WHERE p.seen_at > ? AND """
+    params = [since]
+    if workspace_id is None:
+        query += "scope.workspace_id IS NULL"
+    else:
+        query += "scope.workspace_id = ?"
+        params.append(workspace_id)
+    with db() as connection:
+        rows = connection.execute(sql(query + " ORDER BY p.seen_at DESC LIMIT 2000"), params).fetchall()
+    result = []
+    for data, seen_at, group, candidate in rows:
+        profile = json.loads(candidate) if candidate else {}
+        result.append((json.loads(data), seen_at, group, profile.get("email")))
+    return result
+
+
+def delete_incident_media(session_id):
+    with db() as connection:
+        return connection.execute(sql("DELETE FROM assessment_incident_images WHERE session_id = ?"),
+                                  (session_id,)).rowcount
 
 
 def release_presence(session_id, client):

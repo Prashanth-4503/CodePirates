@@ -352,3 +352,59 @@ def void(record, incident_id, reviewer, now):
     if state and record["stage"] != "disqualified":
         state["flags"] = max(0, state["flags"] - 1)
     return True
+
+
+def security_report(record, report=None):
+    """Everything a reviewer needs to judge an attempt's integrity, in timeline order."""
+    state = record.get("proctor") or {}
+    incidents = [row for row in record["events"] if row.get("incident_kind")]
+    by_kind = {}
+    for row in incidents:
+        entry = by_kind.setdefault(row["incident_kind"], {"label": LABELS[row["incident_kind"]], "count": 0,
+                                                          "counted": row["incident_kind"] in COUNTED})
+        entry["count"] += 1
+    termination = next((row for row in record["events"] if row.get("termination")), None)
+    offline_ms = sum(row.get("milliseconds") or 0 for row in incidents if row["incident_kind"] == "connection_lost")
+    return {
+        "session_id": record["id"],
+        "candidate": record.get("candidate"),
+        "candidate_email": (report or {}).get("candidate_email"),
+        "stage": record["stage"],
+        "state": state.get("state"),
+        "started": record.get("started"),
+        "ended": record.get("ended_at"),
+        "warnings": state.get("flags", 0),
+        "warning_limit": WARNING_LIMIT,
+        "voided_warnings": sum(1 for row in incidents if row.get("voided")),
+        "window_exits": state.get("exits", 0),
+        "offline_seconds": round(offline_ms / 1000),
+        "identity": state.get("identity"),
+        "terminated": bool(termination),
+        "termination": termination and {"reason": termination.get("reason"), "at": termination["at"],
+                                         "warnings": termination.get("warnings")},
+        "by_kind": by_kind,
+        "timeline": [{
+            "id": row["incident_id"], "sequence": row.get("sequence"), "kind": row["incident_kind"],
+            "label": row["type"], "at": row["at"], "observed_at": row.get("observed_at"),
+            "counted": row.get("counted", False), "warning": row.get("warning"),
+            "voided": bool(row.get("voided")), "confidence": row.get("confidence"),
+            "milliseconds": row.get("milliseconds"), "has_image": row.get("has_image", False),
+            "has_clip": row.get("has_clip", False),
+            "reviews": [{key: review[key] for key in ("decision", "reason", "at", "name")}
+                        for review in row.get("reviews", [])],
+        } for row in incidents],
+        "appeal": record.get("appeal"),
+        "decision": record.get("decision"),
+        "retention_days": IMAGE_RETENTION_DAYS,
+    }
+
+
+def live_row(record, seen_at, group, email, now):
+    state = record.get("proctor") or {}
+    return {
+        "id": record["id"], "candidate": record.get("candidate"), "candidate_email": email, "group": group,
+        "stage": record["stage"], "state": state.get("state"), "warnings": state.get("flags", 0),
+        "warning_limit": WARNING_LIMIT, "identity": (state.get("identity") or {}).get("state"),
+        "last_incident": state.get("last_incident"), "deadline": record.get("deadline"),
+        "seen_at": seen_at, "connected": now - seen_at <= 25,
+    }
