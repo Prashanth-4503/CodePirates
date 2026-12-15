@@ -8,7 +8,7 @@ import "./teams.css";
 
 export const metadata: Metadata = {
   title: "ProofLoop for teams",
-  description: "Explore a sample evaluator report and request a pilot for AI-assisted coding assessments.",
+  description: "Explore a sample evaluator report and request a demo for AI-assisted coding assessments.",
 };
 
 const scores = [
@@ -25,7 +25,7 @@ export default function Teams() {
         <Logo />
         <nav aria-label="Teams">
           <a href="#sample">Evaluator report</a>
-          <a href="#pilot">Request a pilot</a>
+          <a href="#demo">Request a demo</a>
         </nav>
         <Link className="studio-signin" href="/workspace">Workspace sign-in <ArrowUpRight size={14} /></Link>
       </header>
@@ -36,7 +36,7 @@ export default function Teams() {
             <h1>Can your team fix what AI gets wrong?</h1>
             <p>Give everyone a coding task and a token budget. Once the tests pass, ProofLoop introduces a bug. See who can explain the failure and guide AI to a fix.</p>
             <div className="teams-actions">
-              <a className="studio-btn accent" href="#pilot">Request a pilot <ArrowDown size={16} /></a>
+              <a className="studio-btn accent" href="#demo">Request a demo <ArrowDown size={16} /></a>
               <a className="studio-btn quiet" href="#sample">See a sample report</a>
             </div>
           </div>
@@ -74,12 +74,12 @@ export default function Teams() {
           <div className="teams-usage"><strong>2,140 of 8,000 tokens used</strong><span>Token use is reported separately and does not change the score.</span></div>
         </article>
 
-        <section id="pilot" aria-labelledby="teams-pilot-title">
-          <div>
+        <section id="demo" aria-labelledby="teams-demo-title">
+          <div id="pilot">
             <p className="teams-kicker">Get started</p>
-            <h2 id="teams-pilot-title">Plan your first pilot</h2>
-            <p>Run a baseline and a follow-up with a training cohort, schedule a placement drive or invite candidates individually.</p>
-            <p>Our team reviews your request and can contact you at your work email to discuss setup. This form does not create an account.</p>
+            <h2 id="teams-demo-title">Request a demo</h2>
+            <p>Tell us about your team so we can tailor the walkthrough to your hiring or training goals.</p>
+            <p>We’ll use your work email to follow up about the demo. You don’t need a ProofLoop account.</p>
           </div>
           <PilotForm />
         </section>

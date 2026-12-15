@@ -4,12 +4,12 @@
 .teams-page :is(h1, h2, h3) { font: 600 1.2rem/1.08 var(--font-display); letter-spacing: -.032em; text-wrap: balance; }
 .teams-page h1 { font-size: clamp(2.6rem, 5.6vw, 5rem); letter-spacing: -.058em; line-height: .98; }
 .teams-page h2 { font-size: clamp(2rem, 3.8vw, 3.35rem); letter-spacing: -.05em; }
-.teams-page :is(.teams-hero, #pilot) { display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 6%; padding-block: clamp(52px, 7vw, 94px); }
+.teams-page :is(.teams-hero, #demo) { display: grid; grid-template-columns: 1.2fr 1fr; align-items: center; gap: 6%; padding-block: clamp(52px, 7vw, 94px); }
 .teams-page .teams-kicker { margin-bottom: 14px; text-transform: uppercase; color: var(--studio-accent); font: 500 12px/1.5 var(--font-mono); letter-spacing: .08em; }
-.teams-page :is(.teams-hero, #pilot) > div > p:not(.teams-kicker) { max-width: 49ch; margin-top: 18px; font-size: clamp(1rem, 1.4vw, 1.17rem); color: var(--studio-muted); }
+.teams-page :is(.teams-hero, #demo) > div > p:not(.teams-kicker) { max-width: 49ch; margin-top: 18px; font-size: clamp(1rem, 1.4vw, 1.17rem); color: var(--studio-muted); }
 .teams-hero img { width: 100%; height: auto; }
 .teams-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 26px; }
-.teams-page :is(#sample, #pilot) { scroll-margin-top: 22px; }
+.teams-page :is(#sample, #demo) { scroll-margin-top: 22px; }
 .teams-report { padding: clamp(18px, 4vw, 44px); border-radius: 24px; background: white; border: 1px solid var(--studio-line); box-shadow: 0 6px 0 #e8e6f4; }
 .teams-report-head, .teams-usage { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 14px; align-items: center; }
 .teams-report :is(h2 + p, dd:last-child, .teams-usage span, .teams-evidence p) { color: var(--studio-muted); margin-top: 5px; font-size: .94rem; }
@@ -25,7 +25,7 @@
 .teams-evidence code { font: 400 .86rem var(--font-mono); color: var(--studio-accent-dark); }
 .teams-report .teams-evidence p, .teams-evidence code + h3 { margin-top: 22px; }
 .teams-usage { border-top: 1px solid var(--studio-line); padding-top: 18px; gap: 4px 16px; }
-.teams-page #pilot { grid-template-columns: 1fr 1.2fr; }
+.teams-page #demo { grid-template-columns: 1fr 1.2fr; }
 .pilot-form { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; min-width: 0; }
 .pilot-form > * { grid-column: 1 / -1; min-width: 0; }
 .pilot-form label:has(select) { grid-column: auto; }
@@ -34,7 +34,7 @@
 .pilot-confirmation { padding: 26px; border-radius: 16px; background: var(--good-wash); color: var(--good); }
 .pilot-confirmation h3 { margin-top: 12px; }
 @media (max-width: 820px) {
-  .teams-page :is(.teams-hero, #pilot), .teams-report-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .teams-page :is(.teams-hero, #demo), .teams-report-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
   .teams-hero img { width: min(70%, 320px); margin-inline: auto; }
 }
 @media (max-width: 540px) {

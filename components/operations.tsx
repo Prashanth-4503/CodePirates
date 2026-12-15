@@ -21,7 +21,7 @@ const OperatorCircuit = dynamic(() => import("./operator-circuit").then((module)
 const PilotRequests = dynamic(() => import("./pilot-requests").then((module) => module.PilotRequests));
 const sections = {
   overview: { label: "Overview", icon: LayoutDashboard, description: "Platform totals across all workspaces and independent practice." },
-  pilots: { label: "Pilot requests", icon: Inbox, description: "Review team enquiries. Confirm the contact and organization before inviting an administrator." },
+  pilots: { label: "Demo requests", icon: Inbox, description: "Review team enquiries. Confirm the contact and organization before inviting an administrator." },
   workspaces: { label: "Workspaces", icon: Building2, description: "Set up client organizations and manage their first administrator invitations." },
   users: { label: "Users", icon: UsersRound, description: "See how registered accounts are distributed across platform roles." },
   assessments: { label: "Global assessments", icon: FileCode2, description: "Publish practice challenges for independent candidates." },

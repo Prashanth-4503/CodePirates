@@ -72,7 +72,7 @@ export function PilotRequests({ reportError }: { reportError: (error: unknown) =
       </div>
       <p className="ops-meta">Contacts are unverified. Changing a status sends no email and grants no access.</p>
       <p role="status">{message}</p>
-      {!page && busy && <DoodleLoading label="Loading pilot requests…" />}
+      {!page && busy && <DoodleLoading label="Loading demo requests…" />}
       {page?.items.length === 0 && <p className="ops-empty">No requests in this view.</p>}
       {page?.items.map(pilot => (
         <article key={pilot.id}>

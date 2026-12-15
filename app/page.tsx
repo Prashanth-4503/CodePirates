@@ -330,12 +330,12 @@ export default function LandingPage() {
         >
           <div className="home-final" data-home-reveal>
             <div>
-              <h2 id="final-heading">Run your first assessment</h2>
+              <h2 id="final-heading">See ProofLoop in action</h2>
               <p>
-                Bring your next training cohort or placement drive to ProofLoop.
+                See how your team can assess candidates or track progress across a training cohort.
               </p>
-              <Link className="studio-btn accent" href="/teams#pilot">
-                Request a pilot{" "}
+              <Link className="studio-btn accent" href="/teams#demo">
+                Request a demo{" "}
                 <ArrowUpRight size={17} aria-hidden="true" />
               </Link>
             </div>

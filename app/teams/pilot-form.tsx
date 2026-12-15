@@ -27,8 +27,8 @@ export function PilotForm() {
   if (status === "done") return (
     <div className="pilot-confirmation" role="status">
       <CheckCircle2 size={32} />
-      <h3>Request received</h3>
-      <p>Your request is in the ProofLoop team’s inbox. Look out for follow-up at your work email.</p>
+      <h3>Demo request received</h3>
+      <p>Thanks for your interest in ProofLoop. Our team will follow up at your work email to arrange a demo.</p>
     </div>
   );
   return (
@@ -53,7 +53,7 @@ export function PilotForm() {
       </label>
       {error && <p role="alert">{error}</p>}
       <button className="studio-btn accent" type="submit" disabled={status === "sending"}>
-        {status === "sending" ? "Sending request…" : "Request a pilot"} <ArrowRight size={16} />
+        {status === "sending" ? "Sending request…" : "Request a demo"} <ArrowRight size={16} />
       </button>
     </form>
   );
