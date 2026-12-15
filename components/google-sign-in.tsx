@@ -15,6 +15,7 @@ export const googleMessages: Record<string, string> = {
     "This Google account is already connected to a ProofLoop account.",
   link_mismatch:
     "Use the Google account with the same email as your ProofLoop account.",
+  verify_required: "Confirm your email address before connecting Google.",
 };
 
 export async function startGoogle(

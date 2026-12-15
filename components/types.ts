@@ -240,6 +240,8 @@ export type Account = {
   google_available?: boolean;
   google_connected?: boolean;
   email_mode?: "disabled" | "test" | "live";
+  email_verified?: boolean;
+  invitation_pending?: boolean;
 };
 export const roleLabel = {
   admin: "Administrator",

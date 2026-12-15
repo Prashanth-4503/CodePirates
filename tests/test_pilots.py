@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import time
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from api import accounts, operations, store
+from api import accounts, notifications, operations, store
 from api.main import app
 
 
@@ -68,3 +69,26 @@ class PilotRequests(unittest.TestCase):
         for i in range(5):
             res = self.client.post("/v1/pilots", json={**self.request, "email": f"team{i}@example.test"})
             self.assertEqual(res.status_code, 202 if i < 4 else 429)
+
+    def test_new_requests_notify_the_operator_with_escaped_details(self):
+        live = {"RESEND_API_KEY": "tests-only", "RESEND_FROM": "ProofLoop <team@proofloop.example>",
+                "PROOFLOOP_APP_ORIGIN": "https://proofloop.example"}
+        hostile = {**self.request, "organization": "<b>Acme & Co</b>"}
+        with patch.dict(os.environ, live):
+            self.assertEqual(self.client.post("/v1/pilots", json=hostile).status_code, 202)
+            with store.db() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 0)
+            self.authorize()
+            self.assertEqual(self.client.post("/v1/pilots", json=hostile).status_code, 202)
+            self.assertEqual(self.client.post("/v1/pilots", json={**hostile, "size_band": "501+"}).status_code, 202)
+            with patch.dict(os.environ, PROOFLOOP_DEMO_INBOX="Demos@Example.test"):
+                self.assertEqual(self.client.post("/v1/pilots", json={**hostile, "email": "lead@example.test"}).status_code, 202)
+            with store.db() as conn:
+                jobs = conn.execute("SELECT kind, recipient, data FROM email_outbox ORDER BY recipient").fetchall()
+        self.assertEqual([(kind, recipient) for kind, recipient, _ in jobs],
+                         [("pilot_request", "demos@example.test"), ("pilot_request", "ops@example.test")])
+        with patch.dict(os.environ, live):
+            message = notifications.render("pilot_request", json.loads(jobs[0][2]))
+        self.assertIn("&lt;b&gt;Acme &amp; Co&lt;/b&gt;", message["html"])
+        self.assertNotIn("<b>Acme", message["html"])
+        self.assertIn("Work email: lead@example.test", message["text"])

@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -16,6 +17,7 @@ from .store import db, sql
 router = APIRouter(prefix="/v1")
 KEY = "proofloop_account"
 SESSION_SECONDS = 14 * 86400
+VERIFY_SECONDS = 86400
 PASSWORDS = PasswordHash.recommended()
 DUMMY_PASSWORD = PASSWORDS.hash(secrets.token_urlsafe())
 AdminKey = Annotated[str | None, Header(alias="X-Workspace-Key")]
@@ -36,9 +38,20 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def limit(request, label, maximum, seconds=300, *, subject=None):
-    ip = request.headers.get("X-ProofLoop-Client") or (request.client.host if request.client else "unknown")
-    key = digest(f"{label}:{ip}" if subject is None else f"identity:{label}:{subject}")
+def client_ip(request):
+    # Only the web proxy may name the client. Without its token, a caller could rotate the
+    # header to dodge network limits or spend another person's per-client allowance.
+    token = os.getenv("PROOFLOOP_PROXY_TOKEN", "")
+    forwarded = request.headers.get("X-ProofLoop-Client")
+    if forwarded and token and hmac.compare_digest(token.encode(), request.headers.get("X-ProofLoop-Proxy", "").encode()):
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
+def limit(request, label, maximum, seconds=300, *, subject=None, per_client=False):
+    ip = client_ip(request)
+    key = digest(f"{label}:{ip}" if subject is None else
+                 f"identity:{label}:{subject}" + (f":{ip}" if per_client else ""))
     now = int(time.time())
     with db() as connection:
         hits = connection.execute(sql("""
@@ -78,8 +91,11 @@ class Invitation(BaseModel):
     email_format = field_validator("email")(normalized_email)
 
 
-class PasswordReset(BaseModel):
+class EmailToken(BaseModel):
     token: str = Field(min_length=43, max_length=43)
+
+
+class PasswordReset(EmailToken):
     password: str = Field(min_length=12, max_length=128)
 
 class AvatarPreference(BaseModel):
@@ -91,9 +107,14 @@ class WorkspaceName(BaseModel):
 
 
 def user_view(row):
-    user = dict(zip(("id", "name", "email", "role", "workspace_id", "workspace", "avatar", "demo", "google_connected"), row))
+    user = dict(zip(("id", "name", "email", "role", "workspace_id", "workspace", "avatar", "demo", "google_connected",
+                     "email_verified"), row))
     user["demo"] = bool(user.get("demo"))
+    user["email_verified"] = bool(user.get("email_verified"))
     return user
+
+
+VERIFIED = "NOT EXISTS (SELECT 1 FROM unverified_emails v WHERE v.user_id = u.id)"
 
 
 def current(request):
@@ -103,7 +124,7 @@ def current(request):
     with db() as connection:
         row = connection.execute(sql(f"""
             SELECT u.id, u.name, u.email, {staff.ACCOUNT_ROLE}, w.id, w.name, p.avatar, d.id,
-                   EXISTS (SELECT 1 FROM google_identities g WHERE g.user_id = u.id)
+                   EXISTS (SELECT 1 FROM google_identities g WHERE g.user_id = u.id), {VERIFIED}
             FROM account_sessions s JOIN users u ON u.id = s.user_id
             JOIN workspaces w ON w.id = u.workspace_id
             LEFT JOIN account_profiles p ON p.user_id = u.id
@@ -158,13 +179,37 @@ def set_session_cookie(request, response, key, value):
                         secure=bool(os.getenv("PROOFLOOP_PROXY_TOKEN")) or request.url.scheme == "https")
 
 
-def create_account(connection, email, name, invitation_hash, password_hash):
+def request_verification(connection, user_id, email, invitation_hash=None):
+    now = int(time.time())
+    if invitation_hash is None:
+        pending = connection.execute(sql("""
+            SELECT invitation FROM email_verifications WHERE user_id = ? AND invitation IS NOT NULL AND expires > ?
+            ORDER BY expires DESC LIMIT 1
+        """), (user_id, now)).fetchone()
+        invitation_hash = pending[0] if pending else None
+    token = secrets.token_urlsafe(32)
+    if not notifications.enqueue(connection, "verify_email", digest(token), email, {"token": token}, expires=now + VERIFY_SECONDS):
+        return False
+    # Keep a few recent links valid so a resend never invalidates the email already being opened.
+    connection.execute(sql("""
+        DELETE FROM email_verifications WHERE expires <= ? OR user_id = ? AND token NOT IN (
+            SELECT token FROM email_verifications WHERE user_id = ? ORDER BY expires DESC LIMIT 2)
+    """), (now, user_id, user_id))
+    connection.execute(sql("INSERT INTO email_verifications (token, user_id, expires, invitation) VALUES (?, ?, ?, ?)"),
+                       (digest(token), user_id, now + VERIFY_SECONDS, invitation_hash))
+    return True
+
+
+def create_account(connection, email, name, invitation_hash, password_hash, verified=True):
     if retired_email(email):
         raise HTTPException(409, "Use your own email address.")
     user_id = uuid.uuid4().hex
-    if invitation_hash:
+    if invitation_hash and verified:
         workspace_id, workspace, role, is_demo = staff.claim(connection, invitation_hash, email)
     else:
+        # An unverified address cannot claim staff access. The invitation waits on the verification link.
+        if invitation_hash and not staff.pending(connection, invitation_hash, email, int(time.time())):
+            raise staff.invitation_error()
         workspace_id = uuid.uuid4().hex
         workspace = "Personal practice"
         connection.execute(sql("INSERT INTO workspaces (id, name) VALUES (?, ?)"), (workspace_id, workspace))
@@ -175,11 +220,15 @@ def create_account(connection, email, name, invitation_hash, password_hash):
     """), (user_id, workspace_id, role, email, name, password_hash)).rowcount
     if not inserted:
         raise HTTPException(409, "This email already has an account. Sign in to continue.")
-    if invitation_hash:
+    if invitation_hash and verified:
         staff.grant(connection, user_id, staff.Membership(workspace_id, workspace, role, is_demo))
-    if not is_demo:
-        notifications.enqueue(connection, "welcome", user_id, email, {"name": name, "workspace": workspace})
-    return user_view((user_id, name, email, role, workspace_id, workspace, None, is_demo))
+    if not verified:
+        connection.execute(sql("INSERT INTO unverified_emails (user_id) VALUES (?)"), (user_id,))
+        request_verification(connection, user_id, email, invitation_hash)
+    elif not is_demo:
+        # Never echo typed text: anyone can register any address, so this mail must not carry their words.
+        notifications.enqueue(connection, "welcome", user_id, email, {})
+    return user_view((user_id, name, email, role, workspace_id, workspace, None, is_demo, False, verified))
 
 
 def accept_staff_invitation(connection, user_id, email, signature):
@@ -187,15 +236,15 @@ def accept_staff_invitation(connection, user_id, email, signature):
     # Serialize concurrent invitations for the same account before changing its role.
     connection.execute(sql("UPDATE users SET name = name WHERE id = ? AND email = ?"), (user_id, email))
     row = connection.execute(sql(f"""
-        SELECT u.id, u.name, u.email, {staff.ACCOUNT_ROLE}, w.id, w.name, p.avatar, d.id
+        SELECT u.id, u.name, u.email, {staff.ACCOUNT_ROLE}, w.id, w.name, p.avatar, d.id, {VERIFIED}
         FROM users u JOIN workspaces w ON w.id = u.workspace_id
         LEFT JOIN account_profiles p ON p.user_id = u.id LEFT JOIN demo_workspaces d ON d.id = w.id
         {staff.GRANT_JOIN}
         WHERE u.id = ? AND u.email = ?
     """), (user_id, email)).fetchone()
-    if not row or row[7] or membership.demo:
+    if not row or row[7] or membership.demo or not row[8]:
         raise staff.invitation_error()
-    _, name, _, role, workspace_id, _, avatar, _ = row
+    _, name, _, role, workspace_id, _, avatar, _, _ = row
     same_workspace_upgrade = role == "evaluator" and membership.role == "admin" and workspace_id == membership.workspace_id
     if role != "candidate" and not same_workspace_upgrade:
         raise HTTPException(400, "This account already has staff access. Ask your organization to review your invitation.")
@@ -205,7 +254,8 @@ def accept_staff_invitation(connection, user_id, email, signature):
     staff.grant(connection, user_id, membership)
     connection.execute(sql("DELETE FROM account_sessions WHERE user_id = ?"), (user_id,))
     connection.execute(sql("DELETE FROM password_resets WHERE user_id = ?"), (user_id,))
-    return user_view((user_id, name, email, membership.role, membership.workspace_id, membership.workspace, avatar, False))
+    return user_view((user_id, name, email, membership.role, membership.workspace_id, membership.workspace, avatar, False,
+                      None, True))
 
 
 @router.post("/account/signup", status_code=201)
@@ -215,13 +265,15 @@ async def signup(payload: Signup, request: Request, response: Response):
 
 def _signup(payload: Signup, request: Request, response: Response):
     limit(request, "signup", 240)
-    limit(request, "signup", 8, subject=payload.email)
+    limit(request, "signup", 8, subject=payload.email, per_client=True)
     password_hash = PASSWORDS.hash(payload.password)
     with db() as connection:
+        # Without outbound mail there is no way to prove an address, so local installs trust it.
         user = create_account(connection, payload.email, payload.name,
-                              digest(payload.invitation) if payload.invitation else None, password_hash)
+                              digest(payload.invitation) if payload.invitation else None, password_hash,
+                              verified=notifications.mail_mode() == "disabled")
         issue(connection, request, response, user["id"])
-    return user
+    return {**user, "invitation_pending": bool(payload.invitation) and not user["email_verified"]}
 
 
 @router.post("/account/login")
@@ -231,12 +283,15 @@ async def login(payload: Login, request: Request, response: Response):
 
 def _login(payload: Login, request: Request, response: Response):
     limit(request, "login", 240)
-    limit(request, "login", 20, subject=payload.email)
+    # Count failures per address and network so guesses from elsewhere cannot lock the owner out.
+    limit(request, "login", 20, subject=payload.email, per_client=True)
+    limit(request, "login-ceiling", 200, subject=payload.email)
     if retired_email(payload.email):
         raise HTTPException(401, "Email or password is incorrect.")
     with db() as connection:
         row = connection.execute(sql(f"""
-            SELECT u.id, u.name, u.email, {staff.ACCOUNT_ROLE}, w.id, w.name, p.avatar, d.id, u.password_hash
+            SELECT u.id, u.name, u.email, {staff.ACCOUNT_ROLE}, w.id, w.name, p.avatar, d.id,
+                   EXISTS (SELECT 1 FROM google_identities g WHERE g.user_id = u.id), {VERIFIED}, u.password_hash
             FROM users u JOIN workspaces w ON w.id = u.workspace_id
             LEFT JOIN account_profiles p ON p.user_id = u.id LEFT JOIN demo_workspaces d ON d.id = w.id
             {staff.GRANT_JOIN}
@@ -245,11 +300,68 @@ def _login(payload: Login, request: Request, response: Response):
     valid = PASSWORDS.verify(payload.password, row[-1] if row and row[-1] else DUMMY_PASSWORD)
     if not row or row[7] or not row[-1] or not valid:
         raise HTTPException(401, "Email or password is incorrect.")
+    user = user_view(row[:-1])
     with db() as connection:
-        user = (accept_staff_invitation(connection, row[0], payload.email, digest(payload.invitation))
-                if payload.invitation else user_view(row[:-1]))
+        pending = False
+        if payload.invitation and user["email_verified"]:
+            user = accept_staff_invitation(connection, row[0], payload.email, digest(payload.invitation))
+        elif payload.invitation:
+            signature = digest(payload.invitation)
+            if not staff.pending(connection, signature, payload.email, int(time.time())):
+                raise staff.invitation_error()
+            pending = request_verification(connection, row[0], payload.email, signature)
         issue(connection, request, response, row[0])
-    return user
+    return {**user, "invitation_pending": pending}
+
+
+@router.post("/account/verify")
+def verify_email(payload: EmailToken, request: Request, response: Response):
+    limit(request, "verify-email", 150)
+    limit(request, "verify-email", 5, subject=payload.token)
+    with db() as connection:
+        row = connection.execute(sql("""
+            DELETE FROM email_verifications WHERE token = ? AND expires > ? RETURNING user_id, invitation
+        """), (digest(payload.token), int(time.time()))).fetchone()
+        if not row:
+            raise HTTPException(400, "This verification link has expired or was already used.")
+        user_id, invitation = row
+        if not invitation:
+            # Any of the account's recent links confirms the address, so keep an invitation sent with another one.
+            pending = connection.execute(sql("""
+                SELECT invitation FROM email_verifications WHERE user_id = ? AND invitation IS NOT NULL AND expires > ?
+                ORDER BY expires DESC LIMIT 1
+            """), (user_id, int(time.time()))).fetchone()
+            invitation = pending and pending[0]
+        email = connection.execute(sql("SELECT email FROM users WHERE id = ?"), (user_id,)).fetchone()[0]
+        connection.execute(sql("DELETE FROM unverified_emails WHERE user_id = ?"), (user_id,))
+        connection.execute(sql("DELETE FROM email_verifications WHERE user_id = ?"), (user_id,))
+    accepted = None
+    if invitation:
+        # Separate transaction: an expired invitation must not undo the verification.
+        try:
+            with db() as connection:
+                accept_staff_invitation(connection, user_id, email, invitation)
+            accepted = True
+        except HTTPException:
+            accepted = False
+    # The link proves control of the inbox, like a password reset link.
+    with db() as connection:
+        issue(connection, request, response, user_id)
+    return {"verified": True, "invitation_accepted": accepted}
+
+
+@router.post("/account/verify/resend", status_code=202)
+def resend_verification(request: Request):
+    user = require(request)
+    limit(request, "verify-resend", 30)
+    limit(request, "verify-resend", 3, seconds=900, subject=user["id"])
+    if user["email_verified"] or user["demo"]:
+        return {"queued": False}
+    with db() as connection:
+        if notifications.mail_mode() == "disabled":
+            connection.execute(sql("DELETE FROM unverified_emails WHERE user_id = ?"), (user["id"],))
+            return {"queued": False}
+        return {"queued": request_verification(connection, user["id"], user["email"])}
 
 
 @router.get("/account")
@@ -260,7 +372,8 @@ def profile(request: Request):
 @router.post("/account/password/forgot", status_code=202)
 def forgot_password(payload: Invitation, request: Request):
     limit(request, "forgot-password", 150)
-    limit(request, "forgot-password", 5, subject=payload.email)
+    limit(request, "forgot-password", 5, subject=payload.email, per_client=True)
+    limit(request, "forgot-password-ceiling", 20, subject=payload.email)
     if notifications.mail_mode() == "disabled":
         raise HTTPException(503, "Password reset email is unavailable.")
     now = int(time.time())
@@ -273,7 +386,11 @@ def forgot_password(payload: Invitation, request: Request):
             token = secrets.token_urlsafe(32)
             if notifications.enqueue(connection, "password_reset", digest(token), payload.email,
                                      {"token": token}, expires=now + 1800):
-                connection.execute(sql("DELETE FROM password_resets WHERE user_id = ? OR expires <= ?"), (row[0], now))
+                # Keep the latest links valid so someone else's request cannot cancel a reset in progress.
+                connection.execute(sql("""
+                    DELETE FROM password_resets WHERE expires <= ? OR user_id = ? AND token NOT IN (
+                        SELECT token FROM password_resets WHERE user_id = ? ORDER BY expires DESC LIMIT 2)
+                """), (now, row[0], row[0]))
                 connection.execute(sql("INSERT INTO password_resets (token, user_id, expires) VALUES (?, ?, ?)"),
                                    (digest(token), row[0], now + 1800))
     return {"ok": True}
@@ -297,6 +414,9 @@ def _reset_password(payload, request, response):
         connection.execute(sql("UPDATE users SET password_hash = ? WHERE id = ?"), (password_hash, row[0]))
         connection.execute(sql("DELETE FROM account_sessions WHERE user_id = ?"), (row[0],))
         connection.execute(sql("DELETE FROM password_resets WHERE user_id = ?"), (row[0],))
+        # The reset link proved control of the inbox.
+        connection.execute(sql("DELETE FROM unverified_emails WHERE user_id = ?"), (row[0],))
+        connection.execute(sql("DELETE FROM email_verifications WHERE user_id = ?"), (row[0],))
         issue(connection, request, response, row[0])
     return {"ok": True}
 

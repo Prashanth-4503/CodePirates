@@ -15,6 +15,7 @@ import { PortalBuddy } from "./portal-buddy";
 import { Logo } from "./identity";
 import { DoodleLoading } from "./doodle-loading";
 import { ErrorBox } from "./ui";
+import { VerifyEmailNotice } from "./email-verification";
 import { GoogleButton, googleMessages, startGoogle } from "./google-sign-in";
 import { accountDestination, attemptPath } from "../lib/workspace-routes";
 import {
@@ -38,6 +39,7 @@ type CheckIn = {
   can_resume?: boolean;
   full_duration?: boolean;
   signed_in?: boolean;
+  verify_email?: boolean;
 };
 
 const dateTime = (value: number) =>
@@ -51,6 +53,7 @@ function checkInMessage(info: CheckIn) {
   if (info.early_setup) return "System checks are open. You can prepare now without starting your timer.";
   if (info.status === "scheduled") return "This check-in hasn’t opened yet.";
   if (info.status === "closed") return "This check-in has closed.";
+  if (info.verify_email) return "Confirm your email address to join this training round.";
   if (info.can_start === false) return "Sign in with the email your training team invited.";
   return `Your access is open, ${info.candidate}.`;
 }
@@ -78,6 +81,7 @@ export function AuthPortal({
   const [ready, setReady] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState("");
+  const [awaitingEmail, setAwaitingEmail] = useState("");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.slice(1));
@@ -147,7 +151,7 @@ export function AuthPortal({
     setBusy(true);
     setError("");
     try {
-      await requestWhenReady<Account>(
+      const account = await requestWhenReady<Account>(
         signup ? "/account/signup" : "/account/login",
         {
           method: "POST",
@@ -163,6 +167,11 @@ export function AuthPortal({
           },
         },
       );
+      if (account.invitation_pending) {
+        setAwaitingEmail(account.email);
+        setBusy(false);
+        return;
+      }
       location.replace(destination());
     } catch (failure) {
       setError((failure as Error).message);
@@ -309,8 +318,14 @@ export function AuthPortal({
                     <dt>{checked.full_duration ? "Start before" : "Closes"}</dt>
                     <dd>{dateTime(checked.closes)}</dd>
                   </dl>
+                  {checked.verify_email && checked.status !== "closed" && (
+                    <VerifyEmailNotice>
+                      Open the link we emailed you, then check again.
+                    </VerifyEmailNotice>
+                  )}
                   {checked.training &&
                     checked.can_start === false &&
+                    !checked.verify_email &&
                     checked.status !== "closed" && (
                       <div className="training-links">
                         <Link
@@ -369,6 +384,16 @@ export function AuthPortal({
             </>
           ) : (
             <>
+              {awaitingEmail ? (
+                <>
+                  <VerifyEmailNotice>
+                    {`We sent a link to ${awaitingEmail}. Open it to confirm your email and finish accepting the invitation.`}
+                  </VerifyEmailNotice>
+                  <Link className="studio-btn accent portal-submit" href="/workspace">
+                    Continue to your workspace <ArrowRight size={17} />
+                  </Link>
+                </>
+              ) : (
               <form method="post" onSubmit={accountSubmit}>
                 {signup && (
                   <>
@@ -420,6 +445,7 @@ export function AuthPortal({
                   <ArrowRight size={17} />
                 </button>
               </form>
+              )}
               {(busy || googleBusy) && (
                 <DoodleLoading
                   label={

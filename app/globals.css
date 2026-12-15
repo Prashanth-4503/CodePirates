@@ -1287,3 +1287,16 @@ tr:hover td {
 .composer .composer-status { margin: 2px 0 8px; font-size: .78rem; color: var(--muted); }
 .composer .composer-error { color: #992f38; }
 .composer .composer-error button { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.verify-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  align-items: start;
+  margin: 12px 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.verify-notice > svg { margin-top: 3px; }
+.verify-notice p { margin: 0; overflow-wrap: anywhere; }
+.verify-notice .error { grid-column: 1 / -1; }
+.verify-notice button { background: none; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }

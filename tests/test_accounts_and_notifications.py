@@ -72,7 +72,15 @@ class IdentityAndMailTests(unittest.TestCase):
 
     def register_admin(self, client, email):
         token, _, _ = issue_admin_invitation(email, workspace="Hiring Lab")
-        return self.signup(client, email, token)
+        self.assertTrue(self.signup(client, email, token)["invitation_pending"])
+        self.assertTrue(self.confirm(client, email)["invitation_accepted"])
+        return client.get("/v1/account").json()
+
+    def confirm(self, client, email):
+        token = [row[2]["token"] for row in self.jobs() if row[0] == "verify_email" and row[1] == email][-1]
+        result = client.post("/v1/account/verify", json={"token": token})
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()
 
     def callback(self, client, mode, subject, email, invitation="", next_path=""):
         start = client.post("/v1/account/google/start", json={
@@ -133,7 +141,7 @@ class IdentityAndMailTests(unittest.TestCase):
         details = reviewer.get("/v1/account").json()
         self.assertEqual((details["role"], details["workspace_id"]), ("evaluator", account["workspace_id"]))
         self.assertEqual(reviewer.post("/v1/account/login", json={"email": details["email"], "password": self.password}).status_code, 401)
-        self.assertEqual(sorted(row[0] for row in self.jobs()), ["team_invite", "welcome", "welcome"])
+        self.assertEqual(sorted(row[0] for row in self.jobs()), ["team_invite", "verify_email", "welcome"])
 
     def test_google_signup_is_candidate_until_operator_invitation(self):
         account = self.client()
@@ -167,6 +175,7 @@ class IdentityAndMailTests(unittest.TestCase):
     def test_deployment_invitation_requires_the_existing_google_account_and_workspace(self):
         owner, other = self.client(), self.client()
         self.signup(owner, self.owner_email)
+        self.confirm(owner, self.owner_email)
         self.callback(owner, "link", "owner-subject", self.owner_email)
         self.callback(other, "sign-up", "other-subject", "other@example.test")
         profile = owner.get("/v1/account").json()
@@ -515,7 +524,9 @@ class IdentityAndMailTests(unittest.TestCase):
         revoked_email = "revoked-reviewer@example.test"
         for staff_browser, email in ((evaluator, reviewer_email), (revoked, revoked_email)):
             token = owner.post("/v1/team/invitations", json={"email": email}).json()["token"]
-            member = self.signup(staff_browser, email, token)
+            self.signup(staff_browser, email, token)
+            self.confirm(staff_browser, email)
+            member = staff_browser.get("/v1/account").json()
         invitation = owner.post("/v1/assessments", json={
             "name": "Private candidate name", "email": "candidate@example.test", "challenge_id": "retry-scheduler",
         }).json()
@@ -586,3 +597,98 @@ class IdentityAndMailTests(unittest.TestCase):
         self.assertFalse(any(message["to"] == [revoked] for message in delivered))
         self.assertEqual({row[1]: row[4] for row in self.jobs() if row[0] == "team_invite"},
                          {active: "sent", revoked: "skipped"})
+
+    def test_password_signup_is_unverified_until_the_link_is_opened(self):
+        learner = self.client()
+        typed = "Claim your prize at evil.example"
+        created = learner.post("/v1/account/signup", json={"email": "learner@example.test", "password": self.password,
+                                                            "name": typed})
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertFalse(created.json()["email_verified"])
+        self.assertFalse(learner.get("/v1/account").json()["email_verified"])
+        (kind, recipient, data, _, _), = self.jobs()
+        self.assertEqual((kind, recipient, set(data)), ("verify_email", "learner@example.test", {"token"}))
+        for message in (notifications.render(kind, data), notifications.render("welcome", {})):
+            self.assertNotIn("evil.example", message["subject"] + message["html"] + message["text"])
+        self.assertIn("/verify-email#token=", notifications.render(kind, data)["text"])
+        self.assertEqual(learner.post("/v1/account/google/start", json={"mode": "link"}).status_code, 403)
+        for _ in range(2):
+            self.assertTrue(learner.post("/v1/account/verify/resend").json()["queued"])
+        tokens = [row[2]["token"] for row in self.jobs() if row[0] == "verify_email"]
+        self.assertEqual(len(tokens), 3)
+        # A resend leaves the first email working.
+        confirmed = self.client()
+        self.assertEqual(confirmed.post("/v1/account/verify", json={"token": data["token"]}).json(),
+                         {"verified": True, "invitation_accepted": None})
+        self.assertTrue(confirmed.get("/v1/account").json()["email_verified"])
+        self.assertTrue(learner.get("/v1/account").json()["email_verified"])
+        for token in tokens:
+            self.assertEqual(learner.post("/v1/account/verify", json={"token": token}).status_code, 400)
+        self.assertFalse(learner.post("/v1/account/verify/resend").json()["queued"])
+        self.assertEqual(learner.post("/v1/account/verify/resend").status_code, 429)
+        self.assertEqual(learner.post("/v1/account/google/start", json={"mode": "link"}).status_code, 200)
+
+    def test_unverified_account_defers_staff_invitation_until_verified(self):
+        owner, member = self.client(), self.client()
+        self.register_admin(owner, self.owner_email)
+        self.signup(member, "member@example.test")
+        token = owner.post("/v1/team/invitations", json={"email": "member@example.test"}).json()["token"]
+        login = {"email": "member@example.test", "password": self.password}
+        self.assertEqual(member.post("/v1/account/login", json={**login, "invitation": "x" * 43}).status_code, 400)
+        deferred = member.post("/v1/account/login", json={**login, "invitation": token}).json()
+        self.assertEqual((deferred["role"], deferred["invitation_pending"]), ("candidate", True))
+        self.assertEqual(member.get("/v1/team").status_code, 403)
+        self.assertTrue(self.confirm(member, "member@example.test")["invitation_accepted"])
+        self.assertEqual(member.get("/v1/account").json()["role"], "evaluator")
+
+    def test_existing_and_local_accounts_are_verified(self):
+        with store.db() as connection:
+            connection.execute("INSERT INTO workspaces VALUES ('legacy-space', 'Personal practice')")
+            connection.execute("INSERT INTO users VALUES ('legacy', 'legacy-space', 'candidate', 'legacy@example.test', 'Legacy', ?)",
+                               (accounts.PASSWORDS.hash(self.password),))
+        legacy = self.client()
+        signed_in = legacy.post("/v1/account/login", json={"email": "legacy@example.test", "password": self.password})
+        self.assertTrue(signed_in.json()["email_verified"])
+        with patch.dict(os.environ, {"RESEND_API_KEY": ""}):
+            self.assertTrue(self.signup(self.client(), "local@example.test")["email_verified"])
+        self.assertEqual(self.jobs(), [])
+
+    def test_password_reset_verifies_and_keeps_recent_links(self):
+        owner, recovery = self.client(), self.client()
+        self.signup(owner, self.owner_email)
+        for _ in range(3):
+            self.assertEqual(recovery.post("/v1/account/password/forgot", json={"email": self.owner_email}).status_code, 202)
+        first = next(row[2]["token"] for row in self.jobs() if row[0] == "password_reset")
+        reset = recovery.post("/v1/account/password/reset", json={"token": first, "password": "my-new-password-123"})
+        self.assertEqual(reset.status_code, 200, reset.text)
+        self.assertTrue(recovery.get("/v1/account").json()["email_verified"])
+
+    def test_limits_are_per_client_and_only_proxy_can_name_it(self):
+        def peer(**headers):
+            return type("Peer", (), {"headers": headers, "client": type("Host", (), {"host": "10.0.0.9"})})()
+        self.assertEqual(accounts.client_ip(peer(**{"X-ProofLoop-Client": "203.0.113.5"})), "10.0.0.9")
+        with patch.dict(os.environ, {"PROOFLOOP_PROXY_TOKEN": "proxy-secret"}):
+            self.assertEqual(accounts.client_ip(peer(**{"X-ProofLoop-Client": "203.0.113.5", "X-ProofLoop-Proxy": "wrong"})), "10.0.0.9")
+            self.assertEqual(accounts.client_ip(peer(**{"X-ProofLoop-Client": "203.0.113.5", "X-ProofLoop-Proxy": "proxy-secret"})),
+                             "203.0.113.5")
+        owner, attacker = self.client(), self.client()
+        self.signup(owner, self.owner_email)
+        # Spoofed client headers without the proxy token do not reset the limit.
+        for index in range(20):
+            wrong = attacker.post("/v1/account/login", json={"email": self.owner_email, "password": "wrong"},
+                                  headers={"X-ProofLoop-Client": f"198.51.100.{index}"})
+            self.assertEqual(wrong.status_code, 401)
+        self.assertEqual(attacker.post("/v1/account/login", json={"email": self.owner_email, "password": "wrong"}).status_code, 429)
+        with patch.dict(os.environ, {"PROOFLOOP_PROXY_TOKEN": "proxy-secret"}):
+            via = {"X-ProofLoop-Proxy": "proxy-secret"}
+            self.assertEqual(attacker.post("/v1/account/login", json={"email": self.owner_email, "password": "wrong"},
+                                           headers={**via, "X-ProofLoop-Client": "testclient"}).status_code, 429)
+            mine = owner.post("/v1/account/login", json={"email": self.owner_email, "password": self.password},
+                              headers={**via, "X-ProofLoop-Client": "192.0.2.44"})
+            self.assertEqual(mine.status_code, 200, mine.text)
+            for _ in range(5):
+                attacker.post("/v1/account/password/forgot", json={"email": self.owner_email},
+                              headers={**via, "X-ProofLoop-Client": "198.51.100.1"})
+            mine = owner.post("/v1/account/password/forgot", json={"email": self.owner_email},
+                              headers={**via, "X-ProofLoop-Client": "192.0.2.44"})
+            self.assertEqual(mine.status_code, 202)
