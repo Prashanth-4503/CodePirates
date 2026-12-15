@@ -540,10 +540,22 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
         if record["stage"] == "setup":
             if not payload.consent:
                 raise HTTPException(422, "Acknowledge the camera and incident evidence notice to start.")
-            media = proctoring.room_evidence(record, payload, time.time())
+            identity = (state.get("identity") or {}).get("state")
+            if identity == "review":
+                # Submitted photos stay as they are; new ones cannot replace an ID under review.
+                claim_session()
+                return {"session": view(record)}
+            if identity != "approved":
+                media = proctoring.room_evidence(record, payload, time.time())
             if time.time() >= record["deadline"]:
                 return {"session": view(expire(record))}
             claim_session()
+            if state.get("identity", {}).get("state") == "review":
+                # The test cannot start until a reviewer approves the ID. The timer has not started.
+                event(record, "Identity submitted for organizer review")
+                if store.save_session(record, media=media):
+                    return {"session": view(record)}
+                continue
             event(record, "Microphone signal, camera, lighting and full screen checked. Candidate confirmed one display and extensions disabled.", client_reported=True)
             proctoring.begin(record, payload.client, time.time())
         elif (claim := claim_session()) is None and state["state"] == "active" and state["client"] == payload.client:
@@ -563,6 +575,21 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
                 result["pass"] = proctoring.issue(record)
             return result
     raise HTTPException(409, "The check changed in another window. Try again.")
+
+
+class Waiting(BaseModel):
+    client: str = Field(pattern=r"^[a-f0-9-]{36}$")
+
+
+@app.post("/v1/sessions/{key}/proctor/waiting")
+def proctor_waiting(key: str, payload: Waiting, request: Request, access: CandidateKey = None):
+    """Polled while the candidate waits for ID approval. Keeps their session claim and returns the status."""
+    record = session(key, access, request)
+    state = record.get("proctor") or {}
+    if record["stage"] == "setup" and (state.get("identity") or {}).get("state") in ("review", "approved"):
+        if store.claim_presence(key, payload.client, time.time(), proctoring.PRESENCE_STALE) is False:
+            raise HTTPException(409, "This assessment is already open in another browser or device.")
+    return view(record)
 
 
 def blocked_second_session(key, access, request):

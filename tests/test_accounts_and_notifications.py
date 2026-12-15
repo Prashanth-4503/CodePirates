@@ -289,6 +289,24 @@ class IdentityAndMailTests(unittest.TestCase):
             self.assertEqual(owner.put(route, json=dict(action="reset", revision=1)).status_code, 200)
             self.assertEqual(owner.get(route).json()["suffix"], "")
 
+    def test_rejected_identity_ends_attempt_before_start(self):
+        owner, learner = self.client(), self.client()
+        self.register_admin(owner, self.owner_email)
+        invitation = owner.post("/v1/assessments", json=dict(
+            name="Ben Learner", email="ben@example.test", challenge_id="retry-scheduler")).json()
+        code = owner.get("/v1/drives/" + invitation["id"]).json()["roster"][0]["code"]
+        with patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"}):
+            attempt = learner.post("/v1/check-in/begin", json={"code": code}).json()
+        sid = attempt["session"]["id"]
+        access = {"X-Session-Key": attempt["access"]}
+        browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
+                   "visible": True, "lighting_ok": True, **checks(), "face_distance": 0.7}
+        learner.post("/v1/sessions/" + sid + "/proctor/ready", headers=access, json=browser)
+        rejected = owner.put("/v1/evaluation/" + sid + "/identity", json={"decision": "rejected", "reason": "Different person on ID"})
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["stage"], "disqualified")
+        self.assertNotIn("pass", learner.post("/v1/sessions/" + sid + "/proctor/ready", headers=access, json=browser).json())
+
     def test_flagged_attempt_decision_is_scoped_atomic_and_final(self):
         owner, outsider, learner = [self.client() for _ in range(3)]
         self.register_admin(owner, self.owner_email)
@@ -337,14 +355,22 @@ class IdentityAndMailTests(unittest.TestCase):
         browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
                    "visible": True, "lighting_ok": True, **checks(), "face_distance": 0.55, "liveness": True,
                    "id_name_match": True}
-        ready = learner.post(path + "/proctor/ready", headers=access, json=browser)
-        self.assertEqual(ready.status_code, 200, ready.text)
-        self.assertEqual(ready.json()["session"]["proctor"]["identity"], "review")
-        access["X-ProofLoop-Proctor"] = ready.json()["pass"]
+        waiting = learner.post(path + "/proctor/ready", headers=access, json=browser)
+        self.assertEqual(waiting.status_code, 200, waiting.text)
+        # An ID that needs review blocks the start: no pass, no timer, still in setup.
+        self.assertNotIn("pass", waiting.json())
+        self.assertEqual(waiting.json()["session"]["stage"], "setup")
+        self.assertEqual(waiting.json()["session"]["proctor"]["identity"], "review")
+        self.assertEqual(learner.post(path + "/run", headers=access).status_code, 423)
+        again = learner.post(path + "/proctor/ready", headers=access, json={**browser, "face_distance": 0.1})
+        self.assertNotIn("pass", again.json(), "new photos must not bypass the pending review")
+        polled = learner.post(path + "/proctor/waiting", headers=access, json={"client": browser["client"]})
+        self.assertEqual(polled.json()["proctor"]["identity"], "review")
 
         live = owner.get("/v1/proctoring/live").json()["attempts"]
         self.assertEqual([row["id"] for row in live], [sid])
         self.assertTrue(live[0]["connected"])
+        self.assertEqual(live[0]["identity"], "review")
         self.assertEqual(live[0]["candidate_email"], "ana@example.test")
         self.assertEqual(outsider.get("/v1/proctoring/live").json()["attempts"], [])
 
@@ -353,6 +379,13 @@ class IdentityAndMailTests(unittest.TestCase):
         approved = owner.put(review + "/identity", json={"decision": "approved", "reason": "Matches ID photo"})
         self.assertEqual(approved.status_code, 200, approved.text)
         self.assertEqual(owner.put(review + "/identity", json={"decision": "rejected", "reason": "Changed mind"}).status_code, 409)
+        self.assertEqual(learner.post(path + "/proctor/waiting", headers=access,
+                                      json={"client": browser["client"]}).json()["proctor"]["identity"], "approved")
+        ready = learner.post(path + "/proctor/ready", headers=access, json=browser)
+        self.assertEqual(ready.json()["session"]["stage"], "build", ready.text)
+        access["X-ProofLoop-Proctor"] = ready.json()["pass"]
+        setup_photos = [row for row in owner.get(review).json()["events"] if row.get("setup_photo")]
+        self.assertEqual(len(setup_photos), 4, "approval must not store a second set of photos")
 
         now = time.time()
         for index in range(6):

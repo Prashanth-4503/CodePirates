@@ -521,23 +521,37 @@ export function useAssessmentProctor({
 
   const scanReady = Boolean(checks.camera && scene.scan.current && !scene.unavailable && !scene.loading && face);
   const setup = status?.state === "setup";
-  const identityDone = Boolean(identity.selfie && identity.idPhoto);
+  // The ID was uploaded: under review, or approved and ready to start. Photos are not retaken.
+  const idPending = setup && status?.identity === "review";
+  const submitted = setup && (status?.identity === "review" || status?.identity === "approved");
   const nextStep = elsewhere ? "This assessment is open in another tab. Continue there." :
     !consent ? "Read and accept the monitoring notice below." :
     !checks.camera || !mic ? "Check your camera and microphone. Speak when prompted." :
     !screenShared ? "Share your entire screen." :
     extended ? "Disconnect extra displays." :
     !scanReady ? "Wait for the camera checks to finish loading." :
-    setup && !identity.selfie ? "Register your face. You’ll be asked to turn your head." :
-    setup && !identity.idPhoto ? "Hold your government photo ID up to the camera, or upload a photo of it." :
-    setup && !photos.room ? "Capture or upload your room photo." :
-    setup && !photos.desk ? "Capture or upload your desk photo." :
+    idPending ? "Waiting for an organizer to confirm your ID. Keep this page open; your timer has not started." :
+    setup && !submitted && !identity.selfie ? "Register your face. You’ll be asked to turn your head." :
+    setup && !submitted && !identity.idPhoto ? "Hold your government photo ID up to the camera, or upload a photo of it." :
+    setup && !submitted && !photos.room ? "Capture or upload your room photo." :
+    setup && !submitted && !photos.desk ? "Capture or upload your desk photo." :
     !checks.bright ? "Improve the lighting in front of you." :
     !checks.steady ? "Hold the camera steady." :
     face !== "positioned" ? "Center your face inside the guide." :
     scene.phone || scene.material ? "Clear any phones and reference material from view." :
     !confirmed ? "Confirm your display and extension settings below." : "";
   const ready = !nextStep;
+
+  // While the ID is under review, poll for the decision and keep this browser's claim.
+  useEffect(() => {
+    if (!monitoredAttempt || !idPending || elsewhere) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void request<Session>(sid + "/proctor/waiting", { method: "POST", access, data: { client: client.current },
+        signal: AbortSignal.timeout(9000) }).then((next) => receive.current(next)).catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [access, elsewhere, idPending, monitoredAttempt, sid]);
 
   useEffect(() => {
     if (scene.unavailable && !guarded) flag("monitor_lost");
@@ -643,6 +657,10 @@ export function useAssessmentProctor({
           } : {}) },
         signal: AbortSignal.timeout(15_000),
       });
+      if (!result.pass && result.session.proctor?.identity === "review") {
+        // Uploaded and waiting for approval. Leave full screen until the test can start.
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      }
       if (result.pass) {
         setPhotos({room:"", desk:""});
         setIdentity(last => ({ liveness: last.liveness }));
@@ -867,7 +885,11 @@ export function AssessmentProctor({
         {proctor.checks.camera ? <span className="proctor-frame" aria-hidden="true" /> : <CheckBuddy />}
         {proctor.instruction && <p className="proctor-instruction" role="status">{proctor.instruction}</p>}
       </div>
-            {setup && proctor.checks.camera && proctor.consent && proctor.screenShared && <div className="room-photos">
+            {setup && status.identity === "review" && <p className="proctor-waiting" role="status">
+              Your photos and ID were sent. An organizer is confirming your ID. Keep this page open; your timer starts only after approval.</p>}
+            {setup && status.identity === "approved" && <p className="proctor-waiting" role="status" data-ok="true">
+              Your ID was confirmed. Select “Enter full screen and start” when you are ready.</p>}
+            {setup && !status.identity && proctor.checks.camera && proctor.consent && proctor.screenShared && <div className="room-photos">
               <p>Register your face and photo ID, then take two current photos without people. Clear phones, notes, calendars and loose items.</p>
               <div>
                 {identity.selfie && <img alt="Registered face" src={"data:image/jpeg;base64," + identity.selfie} />}

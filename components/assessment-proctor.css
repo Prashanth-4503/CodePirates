@@ -236,3 +236,12 @@
 .proctor-detail p.proctor-counts[data-final="true"] { color: #8a3024; font-weight: 600; }
 .room-photos small { display: block; color: #514b6e; }
 .room-photos strong svg { vertical-align: -2px; }
+.proctor-preview .proctor-waiting {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff4e5;
+  color: #7a4300;
+  font-size: 14px;
+}
+.proctor-preview .proctor-waiting[data-ok="true"] { background: #e9f7ef; color: #1d5b34; }
