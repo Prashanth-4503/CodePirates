@@ -14,10 +14,12 @@ export const metadata: Metadata = {
 export default async function GamesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ room?: string }>;
+  searchParams: Promise<{ room?: string; join?: string }>;
 }) {
-  const { room } = await searchParams;
-  const code = typeof room === "string" ? room.toUpperCase() : "";
+  // Copied invite links use ?join=; both must survive the sign-in redirect.
+  const { room, join } = await searchParams;
+  const value = typeof room === "string" && room ? room : join;
+  const code = typeof value === "string" ? value.toUpperCase() : "";
   const destination = /^[2-9A-HJ-NP-Z]{6}$/.test(code)
     ? "/games?room=" + code
     : "/games";

@@ -15,7 +15,9 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: node --test tests/request-retries.test.mjs
+      - run: npm run typecheck
+      # Node 24 strips TypeScript types itself, so the .mts tests need no loader.
+      - run: node --test tests/*.test.mjs tests/*.test.mts
       - run: npm run build
   assessment:
     runs-on: ubuntu-latest
