@@ -7,9 +7,10 @@ import io
 import os
 from PIL import Image, ImageChops, ImageStat
 import secrets
+import multiprocessing
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
 from typing import Annotated, Literal
 
@@ -125,6 +126,7 @@ def status(record):
             "flag_limit": FLAG_LIMIT, "warnings_left": warnings_left(state),
             "identity": (state.get("identity") or {}).get("state"),
             "live_frame_seconds": LIVE_FRAME_SECONDS,
+            "identity_required": identity_required(),
             "reason": state.get("reason"), "retention_days": IMAGE_RETENTION_DAYS,
             "last_incident": state.get("last_incident"), "window_closes": state.get("window_closes"),
             **({"start_opens": state["start_opens"], "start_closes": state["start_closes"],
@@ -240,9 +242,33 @@ def clean_setup_photos(entries):
 
 # Decoding and re-encoding images is CPU-bound and holds the GIL. When many candidates start
 # together it would stall every other request in the process, so it runs in worker processes.
-IMAGE_WORKERS = int(os.getenv("PROOFLOOP_IMAGE_WORKERS", str(max(0, min(4, (os.cpu_count() or 1) - 1)))))
+def _available_cpus():
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        if quota != "max":
+            return max(1, int(int(quota) / int(period)))
+    except (OSError, ValueError):
+        pass
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+IMAGE_WORKERS = int(os.getenv("PROOFLOOP_IMAGE_WORKERS", str(max(0, min(4, _available_cpus() - 1)))))
+IMAGE_TIMEOUT = 20
 _image_pool = None
 _image_pool_lock = threading.Lock()
+
+
+class ImageBusy(Exception):
+    """Image work did not finish in time; the caller should ask the client to retry."""
+
+
+def _new_pool():
+    # forkserver avoids forking a process whose other threads may hold locks (DB pool, workers).
+    context = None if os.name == "nt" else multiprocessing.get_context("forkserver")
+    return ProcessPoolExecutor(IMAGE_WORKERS, mp_context=context)
 
 
 def offload(function, *args):
@@ -251,13 +277,26 @@ def offload(function, *args):
         return function(*args)
     with _image_pool_lock:
         if _image_pool is None:
-            _image_pool = ProcessPoolExecutor(IMAGE_WORKERS)
+            _image_pool = _new_pool()
+        pool = _image_pool
     try:
-        return _image_pool.submit(function, *args).result(timeout=30)
+        return pool.submit(function, *args).result(timeout=IMAGE_TIMEOUT)
+    except FutureTimeout:
+        raise ImageBusy() from None
     except BrokenProcessPool:
         with _image_pool_lock:
-            _image_pool = None
+            if _image_pool is pool:
+                _image_pool = None
+        pool.shutdown(wait=False, cancel_futures=True)
         return function(*args)
+
+
+def shutdown_images():
+    global _image_pool
+    with _image_pool_lock:
+        pool, _image_pool = _image_pool, None
+    if pool:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def room_evidence(record, payload, now):
@@ -271,6 +310,9 @@ def room_evidence(record, payload, now):
         entries += [("Face", "Identity photo", payload.selfie), ("ID", "Photo ID", payload.id_photo)]
     try:
         cleaned = offload(clean_setup_photos, [(label, data) for label, _, data in entries])
+    except ImageBusy:
+        raise HTTPException(503, "Many candidates are starting right now. Try again in a few seconds.",
+                            headers={"Retry-After": "5"}) from None
     except PhotoRejected as rejected:
         if str(rejected) == "distinct":
             raise HTTPException(422, "Use a separate photo for each check.") from None
@@ -343,11 +385,11 @@ def suppressed(events, incident, now):
     return any(row.get("incident_kind") == incident.kind and row["at"] > now - window for row in events)
 
 
-def terminate(record, reason, now):
+def terminate(record, reason, now, cause="warnings"):
     state = record["proctor"]
     state.update(state="disqualified", reason=reason)
     record.update(stage="disqualified", ended_at=now, completion_reason="integrity_limit", operation=None)
-    record["events"].append({"type": "Assessment terminated", "reason": reason, "at": now,
+    record["events"].append({"type": "Assessment terminated", "reason": reason, "at": now, "cause": cause,
                              "warnings": state["flags"], "termination": True})
 
 
@@ -362,8 +404,11 @@ def register(record, incident, now):
     evidence = image_data(incident.image)
     expiry = now + IMAGE_RETENTION_DAYS * 86400
     media = [(incident.id, evidence, expiry)] if evidence else []
-    clip = (offload(recording, incident.frames) if len(incident.frames) >= 2
-            and sum(bool(e.get("has_clip")) for e in events) < 30 else None)
+    try:
+        clip = (offload(recording, incident.frames) if len(incident.frames) >= 2
+                and sum(bool(e.get("has_clip")) for e in events) < 30 else None)
+    except ImageBusy:
+        clip = None  # Keep the still and the warning; the short clip is optional evidence.
     if clip:
         media.append(("clip-" + incident.id, clip, expiry))
     details = {"incident_id": incident.id, "incident_kind": incident.kind, "counted": counted,
@@ -432,7 +477,8 @@ def security_report(record, report=None):
         "identity": state.get("identity"),
         "terminated": bool(termination),
         "termination": termination and {"reason": termination.get("reason"), "at": termination["at"],
-                                         "warnings": termination.get("warnings")},
+                                         "warnings": termination.get("warnings"),
+                                         "cause": termination.get("cause", "warnings")},
         "by_kind": by_kind,
         "timeline": [{
             "id": row["incident_id"], "sequence": row.get("sequence"), "kind": row["incident_kind"],

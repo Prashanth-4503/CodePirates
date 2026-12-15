@@ -138,11 +138,14 @@ export function Evaluate({
   initial,
   driveId,
   administrator = false,
+  initialAttempt,
 }: {
   workspace: string;
   initial: Summary[];
   driveId?: string;
   administrator?: boolean;
+  /** Opens this attempt's scorecard on arrival, e.g. from Live proctoring. */
+  initialAttempt?: string;
 }) {
   const query = driveId ? "?drive_id=" + encodeURIComponent(driveId) : "";
   const [records, setRecords] = useState(initial);
@@ -178,7 +181,9 @@ export function Evaluate({
   const [accepting, setAccepting] = useState(false);
   function filter(value: string) { setIndex(0); setReviewFilter(value); }
   const live = (r: Summary) => ["setup","build","debug"].includes(r.stage) && !r.finalizing && !r.evaluation_error;
-  const attention = (r: Summary) => !!(r.evaluation_error || (!r.decision && (r.review_required || r.pending_reviews || r.stage === "disqualified")));
+  // ID check-ins and open appeals block a candidate, so they always need attention.
+  const attention = (r: Summary) => !!(r.evaluation_error || r.proctor?.identity === "review" || r.appeal_state === "open" ||
+    (!r.decision && (r.review_required || r.pending_reviews || r.stage === "disqualified")));
   const visible = selected.filter(r =>
     [r.candidate,r.id,r.challenge.title,r.candidate_email,r.candidate_department,r.candidate_external_id,r.report?.group_name,r.report?.round_name]
       .some(v => v?.toLowerCase().includes(search.trim().toLowerCase())) &&
@@ -250,6 +255,14 @@ export function Evaluate({
       setError((failure as Error).message);
     }
   }
+
+  const opened = useRef("");
+  useEffect(() => {
+    if (!initialAttempt || opened.current === initialAttempt) return;
+    opened.current = initialAttempt;
+    void load(initialAttempt);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- open once per requested attempt
+  }, [initialAttempt]);
 
   async function load(id: string) {
     if (loadingId) return;
@@ -598,7 +611,7 @@ export function Evaluate({
                             <option value="escalated">Escalate for further review</option>
                           </select></label>
                           <label>Evidence and reason<textarea name="reason" minLength={8} maxLength={500} required /></label>
-                          <small>Visible to your review team. This leaves the original score and flag count intact.</small>
+                          <small>Visible to your review team. Clearing a counted incident removes its warning; the original record is kept.</small>
                           <button type="submit" className="btn secondary small">Record review</button>
                         </form>}
                       </div>
@@ -726,6 +739,8 @@ export function Evaluate({
                       {!!r.pending_reviews && <small>{r.pending_reviews} to review</small>}
                       {!!r.escalations && <small>{r.escalations} escalated</small>}
                       {r.phone_review && <small>Possible phone</small>}
+                      {r.proctor?.identity === "review" && <small>ID check-in waiting</small>}
+                      {r.appeal_state === "open" && <small>Appeal open</small>}
                       {r.retest_of && <small>Retest</small>}
                     </td>
                     <td data-label="Score">{exclusion(r) || r.stage==="disqualified" || r.evaluation_error || r.finalizing || r.stage==="setup" || r.completion_reason==="not_started" ? "—" : <>

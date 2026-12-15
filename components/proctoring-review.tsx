@@ -23,7 +23,7 @@ export type SecurityReport = {
   session_id: string; candidate?: string; candidate_email?: string; stage: string; state?: string;
   started?: number; ended?: number; warnings: number; warning_limit: number; voided_warnings: number;
   window_exits: number; offline_seconds: number; identity?: IdentityRecord | null; terminated: boolean;
-  termination?: { reason?: string; at: number; warnings?: number } | null;
+  termination?: { reason?: string; at: number; warnings?: number; cause?: string } | null;
   by_kind: Record<string, { label: string; count: number; counted: boolean }>;
   timeline: TimelineRow[]; appeal?: Appeal | null; retention_days: number;
 };
@@ -85,9 +85,7 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
     setBusy(label);
     setError("");
     try {
-      const result = await request<ReviewedSession | { deleted: number }>("/evaluation/" + detail.id + path, { method, data });
-      if ("id" in result) onChanged(result);
-      else setReport(await request<SecurityReport>("/evaluation/" + detail.id + "/security-report"));
+      onChanged(await request<ReviewedSession>("/evaluation/" + detail.id + path, { method, data }));
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -111,7 +109,7 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
       </p>
       {report.terminated && report.termination && (
         <p className="security-termination" role="status">
-          <CircleAlert size={16} /> Terminated {clock(report.termination.at)} after {report.termination.warnings} violations. {report.termination.reason}
+          <CircleAlert size={16} /> Terminated {clock(report.termination.at)}{report.termination.cause === "identity" ? " at identity check-in" : ` after ${report.termination.warnings} violations`}. {report.termination.reason}
         </p>
       )}
       {kinds.length > 0 && (
@@ -130,7 +128,7 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
           <div className="identity-pair">
             {identityPhotos.map((row) => <Evidence key={row.incident_id} sessionId={detail.id} incidentId={row.incident_id!} label={row.type} />)}
           </div>
-          {(identity.state === "review" || identity.state === "verified") && (
+          {identity.state === "review" && (
             <form className="signal-review" onSubmit={(event) => {
               event.preventDefault();
               const form = new FormData(event.currentTarget);
@@ -143,6 +141,7 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
               </select></label>
               <label>Reason<input name="reason" required minLength={5} maxLength={500} /></label>
               <button className="btn small" disabled={!!busy}>Save identity decision</button>
+              <p>Approving lets the candidate start; they get 15 minutes to do so. Rejecting ends the attempt.</p>
             </form>
           )}
         </div>
@@ -198,7 +197,7 @@ export function SecurityPanel({ detail, administrator, onChanged }: {
       {administrator && ended && (
         <p className="security-retention">
           Evidence is deleted automatically {report.retention_days} days after capture.{" "}
-          <button type="button" className="btn secondary small" disabled={!!busy} onClick={() => {
+          <button type="button" className="btn secondary small" disabled={!!busy || report.appeal?.state === "open"} onClick={() => {
             if (window.confirm("Delete every photo and clip for this attempt now? This cannot be undone.")) void act("evidence", "/evidence", "DELETE");
           }}><Trash2 size={14} /> Delete evidence now</button>
         </p>
@@ -294,6 +293,12 @@ export function LiveProctoring({ onOpen }: { onOpen?: (id: string) => void }) {
                 {row.last_incident && <small>{row.last_incident.label}</small>}
                 {!row.connected && <small><WifiOff size={12} /> {Math.round(now - row.seen_at)} s silent</small>}
               </span>
+              {onOpen && row.identity === "review" && (
+                <span className="live-card-action" role="link" tabIndex={0}
+                  onClick={(event) => { event.stopPropagation(); onOpen(row.id); }}
+                  onKeyDown={(event) => { if (event.key === "Enter") { event.stopPropagation(); onOpen(row.id); } }}>
+                  Review ID →</span>
+              )}
             </button>
           ))}
         </div>
@@ -336,6 +341,8 @@ export function LiveProctoring({ onOpen }: { onOpen?: (id: string) => void }) {
               <LiveImage id={focused.id} kind="camera" tick={tick} label={`${focused.candidate} camera`} />
             </div>
             <p>{focused.last_incident ? `Latest: ${focused.last_incident.label}` : "No incidents"} · shows the latest image the candidate sent · images are not saved</p>
+            {onOpen && <button type="button" className="btn small" onClick={() => onOpen(focused.id)}>
+              {focused.identity === "review" ? "Review ID and open scorecard" : "Open scorecard"}</button>}
           </div>
         </div>
       )}

@@ -261,11 +261,11 @@ export function useProctorVision({
         reading = hasReadablePrint(data.text, data.confidence) ? reading + 1 : 0;
         if (activeWhenCaptured && useSignalsRef.current && reading === 2) emit("material_visible", { image });
       }).catch(() => {
+        // Text reading is supplementary. Losing it must not pause the candidate or disable
+        // face and phone detection, which keep running.
         if (alive) {
-          failed = true;
           void ocr?.terminate();
           ocr = undefined;
-          changed();
         }
       }).finally(() => { readPending = false; });
     }

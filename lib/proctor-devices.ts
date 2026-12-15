@@ -23,7 +23,11 @@ export async function requestScreenShare(): Promise<MediaStream> {
   }
   const track = stream.getVideoTracks()[0];
   const surface = (track?.getSettings() as MediaTrackSettings & { displaySurface?: string }).displaySurface;
-  if (!track || (surface && surface !== "monitor")) {
+  // Browsers that do not report the surface: an entire-screen share matches the screen size.
+  const size = track?.getSettings();
+  const wholeScreen = surface ? surface === "monitor"
+    : Boolean(size?.width && size.width >= window.screen.width * 0.9);
+  if (!track || !wholeScreen) {
     stream.getTracks().forEach((item) => item.stop());
     throw new Error("Share your entire screen, not a single window or tab.");
   }
@@ -51,7 +55,8 @@ export function watchTrack(track: MediaStreamTrack, lost: () => void, grace = 20
     window.clearTimeout(timer);
     timer = window.setTimeout(() => { if (track.muted || track.readyState !== "live") fire(); }, grace);
   };
-  const unmuted = () => window.clearTimeout(timer);
+  // A track that recovers can be lost again later; watch for the next loss too.
+  const unmuted = () => { window.clearTimeout(timer); fired = false; };
   track.addEventListener("ended", ended);
   track.addEventListener("mute", muted);
   track.addEventListener("unmute", unmuted);
@@ -67,8 +72,6 @@ export function watchTrack(track: MediaStreamTrack, lost: () => void, grace = 20
 // fill enough of the window to count as sustained noise.
 const NOISE_RMS = 0.02;
 const SAMPLE_MS = 250;
-// A hardware or OS mute often delivers exact digital silence rather than a mute event.
-const SILENT_MS = 15_000;
 
 export type MicrophoneMonitor = { stop: () => void; level: () => number };
 
@@ -125,12 +128,10 @@ export function monitorMicrophone(stream: MediaStream, handlers: {
     const rms = Math.sqrt(sum / samples.length);
     level = Math.min(1, rms * 25);
     const now = Date.now();
-    if (peak === 0) {
-      silentSince ||= now;
-      if (now - silentSince >= SILENT_MS) lost();
-    } else {
-      silentSince = 0;
-    }
+    // Noise gates (Krisp, NVIDIA Broadcast, many headsets) output exact silence while the
+    // candidate is quiet, so silence is never treated as a lost microphone. Only an ended,
+    // muted or disabled track is.
+    silentSince = peak === 0 ? silentSince || now : 0;
     const loud = noise.observe(rms >= NOISE_RMS, now);
     if (loud) handlers.noise({ since: loud.since, milliseconds: now - loud.since });
   }, SAMPLE_MS);

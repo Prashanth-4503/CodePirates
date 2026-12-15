@@ -46,3 +46,4 @@
 .live-focus-media img { width: 100%; border-radius: 8px; }
 .live-focus p { font-size: 13px; opacity: .8; }
 @media (max-width: 760px) { .live-focus-media { grid-template-columns: 1fr; } }
+.live-card-action { align-self: flex-start; font-size: 13px; font-weight: 600; color: var(--warning, #70431c); text-decoration: underline; }

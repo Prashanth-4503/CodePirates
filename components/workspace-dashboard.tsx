@@ -90,6 +90,7 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
   const query = useSearchParams();
   const [user, setUser] = useState(account);
   const [error, setError] = useState("");
+  const [openAttempt, setOpenAttempt] = useState<string>();
   const [review, setReview] = useState<Review>();
   const tab = workspaceTab(user.role, query.get("view"));
   const candidateDrive = query.get("drive");
@@ -236,10 +237,12 @@ export function WorkspaceDashboard({ account }: { account: Account }) {
                   </span>
                 </div>
               )}
-              <WorkspaceScores key={driveId || "all"} driveId={driveId} administrator={administrator} />
+              <WorkspaceScores key={driveId || "all"} driveId={driveId} administrator={administrator} initialAttempt={openAttempt} />
             </>
           )}
-          {tab === "proctoring" && allowedTabs.includes("proctoring") && <LiveProctoring />}
+          {tab === "proctoring" && allowedTabs.includes("proctoring") && (
+            <LiveProctoring onOpen={(id) => { setOpenAttempt(id); show("scorecards"); }} />
+          )}
           {tab === "training" && allowedTabs.includes("training") && (
             <TrainingCohorts
               administrator={administrator}
@@ -280,7 +283,7 @@ function ChallengeAdmin() {
   );
 }
 
-function WorkspaceScores({ driveId, administrator }: { driveId?: string; administrator: boolean }) {
+function WorkspaceScores({ driveId, administrator, initialAttempt }: { driveId?: string; administrator: boolean; initialAttempt?: string }) {
   const [records, setRecords] = useState<Summary[]>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -292,7 +295,7 @@ function WorkspaceScores({ driveId, administrator }: { driveId?: string; adminis
       .catch((failure: Error) => setError(failure.message));
   }, [driveId]);
   return records ? (
-    <Evaluate workspace="" initial={records} driveId={driveId} administrator={administrator} />
+    <Evaluate workspace="" initial={records} driveId={driveId} administrator={administrator} initialAttempt={initialAttempt} />
   ) : (
     <>
       <ErrorBox error={error} />

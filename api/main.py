@@ -69,6 +69,9 @@ def summary(record, evaluator=True):
         result["proctor"] = proctoring.status(record)
     if record.get("decision"):
         result["decision"] = record["decision"] if evaluator else {"action": record["decision"]["action"]}
+    if evaluator and record.get("appeal"):
+        # Lets the scorecard list surface open appeals without opening each attempt.
+        result["appeal_state"] = record["appeal"]["state"]
     if evaluator and record.get("retest_of"):
         result["retest_of"] = record["retest_of"]
     result["review_required"] = grading.review_required(record)
@@ -125,7 +128,7 @@ def view(record, evaluator=False):
                 result["challenge"] = {"id": "", "title": "Placement assessment", "description": "", "language": "",
                                        "minutes": record["challenge"]["minutes"], "cases": [], "hidden_count": 0,
                                        "budget": 0, "version": 0, "published": False}
-        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id", "reviewer") and not (key == "reason" and ("organizer_id" in item or "reviewer" in item))}
+        result["events"] = [{key: value for key, value in item.items() if key not in ("has_image", "has_clip", "characters", "milliseconds", "reviews", "organizer_id", "reviewer", "voided") and not (key == "reason" and ("organizer_id" in item or "reviewer" in item))}
                             for item in result["events"]]
     return result
 
@@ -148,8 +151,14 @@ def session(key, access, request):
             raise HTTPException(404, "Candidate session could not be found.")
     return expire(record)
 
+def awaiting_identity(record, now):
+    state = record.get("proctor") or {}
+    return ((state.get("identity") or {}).get("state") == "review"
+            and now < state.get("window_closes", float("inf")))
+
+
 def expire(record):
-    if record["stage"] == "setup" and time.time() >= record["deadline"]:
+    if record["stage"] == "setup" and time.time() >= record["deadline"] and not awaiting_identity(record, time.time()):
         if "_revision" not in record:
             return expire(lookup("sessions", record["id"]))
         record.update(stage="expired", ended_at=record["deadline"], completion_reason="not_started")
@@ -315,6 +324,7 @@ async def lifespan(app):
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
         await asyncio.to_thread(store.close_pool)
+        proctoring.shutdown_images()
 
 app = FastAPI(title="ProofLoop Assessment API", lifespan=lifespan)
 app.include_router(accounts.router)
@@ -528,8 +538,10 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
 
         def claim_session():
             # Claimed only after every check passes, so a rejected photo never locks the
-            # attempt to a browser that has not started.
-            held = store.claim_presence(key, payload.client, now, proctoring.PRESENCE_STALE)
+            # attempt to a browser that has not started. A paused attempt has no live work, so
+            # a candidate who closed the tab can resume it from a new tab straight away.
+            stale = 0 if state["state"] == "paused" else proctoring.PRESENCE_STALE
+            held = store.claim_presence(key, payload.client, now, stale)
             if held is False:
                 blocked_second_session(key, access, request)
                 raise HTTPException(409, "This assessment is already open in another browser or device. "
@@ -561,11 +573,11 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
         elif (claim := claim_session()) is None and state["state"] == "active" and state["client"] == payload.client:
             return {"session": view(record), "pass": proctoring.issue(record)}
         else:
-            if state["state"] == "active":
-                proctoring.register(record, proctoring.Incident(id=str(uuid.uuid4()), kind="window_left"), time.time())
-            if claim and state.get("client") != payload.client:
-                event(record, "Assessment moved to a new browser session after the previous one stopped responding",
-                      silent_seconds=round(now - claim[1]))
+            if state.get("client") != payload.client:
+                # The previous tab was closed or stopped responding. Leaving was already recorded
+                # by that tab when it could; moving sessions is noted for reviewers, not counted.
+                event(record, "Assessment moved to a new browser session",
+                      silent_seconds=round(now - claim[1]) if claim else None, client_reported=False)
             if record["stage"] != "disqualified":
                 proctoring.resume(record, payload.client)
                 event(record, "Proctor checks restored")
@@ -596,8 +608,12 @@ def blocked_second_session(key, access, request):
     """Record a refused second session against the attempt. It adds a warning but never pauses the live session."""
     for _ in range(4):
         record = session(key, access, request)
-        if record["stage"] not in proctoring.ACTIVE_STAGES or record["proctor"]["state"] != "active":
+        state = record["proctor"]
+        if record["stage"] not in proctoring.ACTIVE_STAGES or state["state"] != "active":
             return
+        if state.get("duplicate_reported_for") == state.get("client"):
+            return
+        state["duplicate_reported_for"] = state.get("client")
         if not proctoring.register(record, proctoring.Incident(id=str(uuid.uuid4()), kind="duplicate_session"), time.time()):
             return
         if store.save_session(record, notify_completion=record["stage"] == "disqualified"):
@@ -612,7 +628,8 @@ def proctor_heartbeat(key: str, payload: proctoring.BrowserCheck, request: Reque
             and state.get("client") == payload.client)
     if live:
         # The holder keeps its claim while paused, so a paused tab is never taken over.
-        if not store.renew_presence(key, payload.client, time.time()):
+        if (not store.renew_presence(key, payload.client, time.time())
+                and store.claim_presence(key, payload.client, time.time(), proctoring.PRESENCE_STALE) is False):
             raise HTTPException(423, "This assessment continued in another browser session.")
     if (not live or state["state"] != "active"
             or not proctoring.valid_pass(record, request, allow_expired=True)
@@ -1290,6 +1307,9 @@ class IdentityDecision(BaseModel):
     reason: str = Field(min_length=5, max_length=500)
 
 
+IDENTITY_GRACE = 15 * 60
+
+
 @app.put("/v1/evaluation/{session_id}/identity")
 def review_identity(session_id: str, payload: IdentityDecision, request: Request):
     """Reviewer check-in for identities the browser could not verify automatically."""
@@ -1298,14 +1318,22 @@ def review_identity(session_id: str, payload: IdentityDecision, request: Request
     identity = (record.get("proctor") or {}).get("identity")
     if not identity:
         raise HTTPException(404, "This attempt has no identity check.")
-    if identity["state"] in ("approved", "rejected"):
-        raise HTTPException(409, "The identity was already reviewed.")
+    if identity["state"] != "review":
+        raise HTTPException(409, "Only an identity waiting for review can be decided. Use the attempt decision instead.")
     now = time.time()
     identity.update(state=payload.decision, review={"by": reviewer["id"], "name": reviewer["name"], "at": now,
                                                      "reason": payload.reason.strip()})
     event(record, "Identity " + payload.decision, reviewer=reviewer["name"], reason=payload.reason.strip())
+    state = record["proctor"]
+    if payload.decision == "approved" and record["stage"] == "setup":
+        # The wait for approval must not cost the candidate their start.
+        grace = now + IDENTITY_GRACE
+        record["deadline"] = max(record["deadline"], min(grace, state.get("window_closes", grace)))
+        if "start_closes" in state:
+            state["start_closes"] = max(state["start_closes"], min(grace, state.get("window_closes", grace)))
     if payload.decision == "rejected" and record["stage"] in ("setup", *proctoring.ACTIVE_STAGES):
-        proctoring.terminate(record, "Identity could not be verified: " + payload.reason.strip(), now)
+        # The reviewer's note stays private; the candidate sees a fixed reason.
+        proctoring.terminate(record, "Your identity could not be verified.", now, cause="identity")
     save(record, notify_completion=record["stage"] == "disqualified")
     return view({**record, "report": report}, evaluator=True)
 
@@ -1341,7 +1369,7 @@ def submit_appeal(key: str, payload: Appeal, request: Request, access: Candidate
         raise HTTPException(409, "Only a terminated or rejected attempt can be appealed.")
     if record.get("appeal"):
         raise HTTPException(409, "An appeal was already submitted for this attempt.")
-    ended = record.get("ended_at") or (record.get("decision") or {}).get("at") or time.time()
+    ended = max(record.get("ended_at") or 0, (record.get("decision") or {}).get("at") or 0) or time.time()
     if time.time() > ended + APPEAL_DAYS * 86400:
         raise HTTPException(410, f"Appeals close {APPEAL_DAYS} days after the attempt ends.")
     record["appeal"] = {"state": "open", "reason": payload.reason.strip(), "at": time.time()}
@@ -1380,16 +1408,18 @@ def resolve_appeal(session_id: str, payload: AppealDecision, request: Request):
 def delete_evidence(session_id: str, request: Request):
     """Deletes stored photos and clips for one attempt before the retention period ends."""
     admin = require_reviewer(request, admin=True)
-    record, _ = review_record(request, None, session_id)
+    record, report = review_record(request, None, session_id)
     if record["stage"] in ("setup", *proctoring.ACTIVE_STAGES) and time.time() < record["deadline"]:
         raise HTTPException(409, "Wait until the attempt has ended.")
-    removed = store.delete_incident_media(session_id)
+    if (record.get("appeal") or {}).get("state") == "open":
+        raise HTTPException(409, "Resolve the open appeal before deleting its evidence.")
     for row in record["events"]:
         if row.get("has_image") or row.get("has_clip"):
             row.update(has_image=False, has_clip=False, evidence_deleted=True)
-    event(record, "Evidence deleted", reviewer=admin["name"], items=removed)
+    event(record, "Evidence deleted", reviewer=admin["name"])
     save(record)
-    return {"deleted": removed}
+    removed = store.delete_incident_media(session_id)
+    return {**view({**record, "report": report}, evaluator=True), "deleted": removed}
 
 
 class LiveFrame(BaseModel):

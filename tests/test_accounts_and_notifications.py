@@ -307,6 +307,80 @@ class IdentityAndMailTests(unittest.TestCase):
         self.assertEqual(rejected.json()["stage"], "disqualified")
         self.assertNotIn("pass", learner.post("/v1/sessions/" + sid + "/proctor/ready", headers=access, json=browser).json())
 
+    def proctored_invite(self, owner, learner, email):
+        invitation = owner.post("/v1/assessments", json=dict(
+            name="Cara Learner", email=email, challenge_id="retry-scheduler")).json()
+        code = owner.get("/v1/drives/" + invitation["id"]).json()["roster"][0]["code"]
+        with patch.dict(os.environ, {"PROOFLOOP_PROCTORING": "1"}):
+            attempt = learner.post("/v1/check-in/begin", json={"code": code}).json()
+        browser = {"client": str(uuid.uuid4()), "consent": True, "camera": True, "fullscreen": True,
+                   "visible": True, "lighting_ok": True, **checks()}
+        return attempt["session"]["id"], {"X-Session-Key": attempt["access"]}, browser
+
+    def test_review_privacy_identity_timing_and_evidence_rules(self):
+        owner, learner = self.client(), self.client()
+        self.register_admin(owner, self.owner_email)
+        sid, access, browser = self.proctored_invite(owner, learner, "cara@example.test")
+        path, review = "/v1/sessions/" + sid, "/v1/evaluation/" + sid
+        # An identity the browser verified cannot be overridden from the check-in form.
+        started = learner.post(path + "/proctor/ready", headers=access, json=browser).json()
+        self.assertEqual(owner.put(review + "/identity", json={"decision": "rejected", "reason": "Second thoughts"}).status_code, 409)
+        access["X-ProofLoop-Proctor"] = started["pass"]
+        incident = {"id": str(uuid.uuid4()), "kind": "phone_visible"}
+        learner.post(path + "/proctor/incident", headers=access, json=incident)
+        cleared = owner.put(review + "/incidents/" + incident["id"] + "/review",
+                            json={"decision": "cleared", "reason": "It was a calculator", "version": 0})
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(cleared.json()["proctor"]["flags"], 0)
+        candidate_view = json.dumps(learner.get(path, headers=access).json())
+        self.assertNotIn("voided", candidate_view)
+        self.assertNotIn(self.owner_email.split("@")[0], candidate_view)
+
+        # The ID review wait never expires the attempt, and approval leaves time to start.
+        sid2, access2, browser2 = self.proctored_invite(owner, learner, "dan@example.test")
+        learner.post("/v1/sessions/" + sid2 + "/proctor/ready", headers=access2, json={**browser2, "face_distance": 0.7})
+        record = store.get("sessions", sid2)
+        record["deadline"] = time.time() - 5
+        store.save_session(record)
+        self.assertEqual(learner.get("/v1/sessions/" + sid2, headers=access2).json()["stage"], "setup")
+        approved = owner.put("/v1/evaluation/" + sid2 + "/identity", json={"decision": "approved", "reason": "Matches the ID"})
+        self.assertGreater(approved.json()["deadline"], time.time() + 600)
+        self.assertEqual(learner.post("/v1/sessions/" + sid2 + "/proctor/ready", headers=access2,
+                                      json=browser2).json()["session"]["stage"], "build")
+
+        # A rejected identity shows the candidate a fixed reason, never the reviewer's note.
+        sid3, access3, browser3 = self.proctored_invite(owner, learner, "eve@example.test")
+        learner.post("/v1/sessions/" + sid3 + "/proctor/ready", headers=access3, json={**browser3, "face_distance": 0.7})
+        owner.put("/v1/evaluation/" + sid3 + "/identity", json={"decision": "rejected", "reason": "Private reviewer note"})
+        rejected_view = json.dumps(learner.get("/v1/sessions/" + sid3, headers=access3).json())
+        self.assertNotIn("Private reviewer note", rejected_view)
+        self.assertIn("Your identity could not be verified.", rejected_view)
+
+        # Evidence stays while an appeal is open, and deletion returns the refreshed scorecard.
+        learner.post("/v1/sessions/" + sid3 + "/appeal", headers=access3,
+                     json={"reason": "That is my own passport photo from five years ago."})
+        self.assertEqual(owner.delete("/v1/evaluation/" + sid3 + "/evidence").status_code, 409)
+        version = owner.get("/v1/evaluation/" + sid3).json()["session_revision"]
+        owner.put("/v1/evaluation/" + sid3 + "/appeal", json={"decision": "upheld", "reason": "Different person", "version": version})
+        deleted = owner.delete("/v1/evaluation/" + sid3 + "/evidence")
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertIn("session_revision", deleted.json())
+        self.assertFalse(any(row.get("has_image") for row in deleted.json()["events"]))
+
+    def test_late_rejection_can_still_be_appealed(self):
+        owner, learner = self.client(), self.client()
+        self.register_admin(owner, self.owner_email)
+        sid, access, browser = self.proctored_invite(owner, learner, "fay@example.test")
+        record = store.get("sessions", sid)
+        record.update(stage="complete", ended_at=time.time() - 20 * 86400)
+        record["events"].append(dict(type="Phone", incident_kind="phone_visible", at=time.time()))
+        store.save_session(record)
+        version = owner.get("/v1/evaluation/" + sid).json()["session_revision"]
+        owner.put("/v1/evaluation/" + sid + "/decision", json=dict(action="reject", reason="Phone in use", version=version))
+        appeal = learner.post("/v1/sessions/" + sid + "/appeal", headers=access,
+                              json={"reason": "The rejection arrived today; that was my calculator."})
+        self.assertEqual(appeal.status_code, 200, appeal.text)
+
     def test_flagged_attempt_decision_is_scoped_atomic_and_final(self):
         owner, outsider, learner = [self.client() for _ in range(3)]
         self.register_admin(owner, self.owner_email)

@@ -123,6 +123,7 @@ export type ProctorStatus = {
   identity?: "verified" | "review" | "approved" | "rejected" | null;
   /** Seconds between live screen images; 0 when live viewing is off. */
   live_frame_seconds?: number;
+  identity_required?: boolean;
   reason?: string | null;
   retention_days: number;
   last_incident?: { id: string; kind: string; label: string; counted: boolean; warning?: number | null; at?: number } | null;
@@ -174,6 +175,7 @@ export type Summary = {
   proctor?: ProctorStatus;
   decision?: {action: "clear" | "reject" | "retest"; reason?: string; name?: string; at?: number; replacement?: string};
   appeal?: {state: "open" | "upheld" | "overturned"; at: number; reason?: string};
+  appeal_state?: "open" | "upheld" | "overturned";
   retest_of?: string;
   phone_review?: boolean;
   pending_reviews?: number;

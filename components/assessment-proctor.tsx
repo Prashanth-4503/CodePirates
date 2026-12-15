@@ -136,6 +136,16 @@ async function enterFullScreen() {
   }
 }
 
+let webgl2: boolean | undefined;
+function webgl2Available() {
+  if (webgl2 === undefined) {
+    const context = document.createElement("canvas").getContext("webgl2");
+    webgl2 = Boolean(context);
+    context?.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+  return webgl2;
+}
+
 function storedClient(key: string) {
   try {
     const existing = sessionStorage.getItem(key);
@@ -170,6 +180,7 @@ export function useAssessmentProctor({
   const [unsaved, setUnsaved] = useState(0);
   const [offline, setOffline] = useState(false);
   const [elsewhere, setElsewhere] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const frames = useRef<string[]>([]);
   const retries = useRef(new Map<string, Pending>());
   const [checks, setChecks] = useState<Checks>(emptyChecks);
@@ -195,12 +206,16 @@ export function useAssessmentProctor({
   const recentSignals = useRef<Partial<Record<Signal, number>>>({});
   const offlineSince = useRef(0);
   const typing = useRef<{ count: number; at: number }[]>([]);
+  const idTextMisses = useRef(0);
   const receive = useRef(onSession);
   receive.current = onSession;
   const flagRef = useRef<(kind: Signal, details?: SignalDetails & Pick<Incident, "characters">) => void>(() => {});
   const proofKey = "proofloop-proctor-" + sid;
   const faceKey = "proofloop-face-" + sid;
   const monitoredAttempt = Boolean(status && monitored);
+  // Depend on the state name, not the status object: the session is re-polled every few
+  // seconds while the AI works, and restarting timers on each poll would starve heartbeats.
+  const proctorState = status?.state;
   const guarded = monitoredAttempt && (elsewhere || !pass || status?.state !== "active");
 
   if (!client.current && typeof window !== "undefined") client.current = storedClient(clientKey);
@@ -215,6 +230,7 @@ export function useAssessmentProctor({
     detachCamera.current = null;
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
+    setStreaming(false);
     if (video.current) video.current.srcObject = null;
     frames.current = [];
     cachedFrame.current = undefined;
@@ -249,7 +265,7 @@ export function useAssessmentProctor({
   const enableCamera = useCallback(async () => {
     if (transitioning.current) return;
     setError("");
-    if (!document.createElement("canvas").getContext("webgl2")) {
+    if (!webgl2Available()) {
       setError("Camera checks require WebGL 2. Enable graphics acceleration or try another browser.");
       return;
     }
@@ -274,6 +290,7 @@ export function useAssessmentProctor({
         return;
       }
       stream.current = camera;
+      setStreaming(true);
       if (video.current) video.current.srcObject = camera;
       const track = camera.getVideoTracks()[0];
       // React within about two seconds when the camera is switched off, instead of waiting
@@ -291,7 +308,7 @@ export function useAssessmentProctor({
       stopCamera();
       setError("Check camera and microphone permissions, then close other apps using them.");
     } finally {
-      if (audio && audio.state !== "closed") void audio.close();
+      if (audio && audio.state !== "closed") void audio.close().catch(() => {});
       transitioning.current = false;
       setPending("");
     }
@@ -313,7 +330,7 @@ export function useAssessmentProctor({
         screen.current = null;
         setScreenShared(false);
         flagRef.current("screen_share_lost");
-      });
+      }, { once: true });
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
@@ -525,7 +542,7 @@ export function useAssessmentProctor({
 
   const scene = useProctorVision({
     video,
-    running: monitoredAttempt && checks.camera && !elsewhere,
+    running: monitoredAttempt && streaming && !elsewhere,
     useSignals: !guarded,
     capture: snapshot,
     report: flag,
@@ -559,6 +576,7 @@ export function useAssessmentProctor({
   const setup = status?.state === "setup";
   // The ID was uploaded: under review, or approved and ready to start. Photos are not retaken.
   const idPending = setup && status?.identity === "review";
+  const identityRequired = status?.identity_required !== false;
   const submitted = setup && (status?.identity === "review" || status?.identity === "approved");
   const nextStep = elsewhere ? "This assessment is open in another tab. Continue there." :
     !consent ? "Read and accept the monitoring notice below." :
@@ -567,8 +585,8 @@ export function useAssessmentProctor({
     extended ? "Disconnect extra displays." :
     !scanReady ? "Wait for the camera checks to finish loading." :
     idPending ? "Waiting for an organizer to confirm your ID. Keep this page open; your timer has not started." :
-    setup && !submitted && !identity.selfie ? "Register your face. You’ll be asked to turn your head." :
-    setup && !submitted && !identity.idPhoto ? "Hold your government photo ID up to the camera, or upload a photo of it." :
+    setup && identityRequired && !submitted && !identity.selfie ? "Register your face. You’ll be asked to turn your head." :
+    setup && identityRequired && !submitted && !identity.idPhoto ? "Hold your government photo ID up to the camera, or upload a photo of it." :
     setup && !submitted && !photos.room ? "Capture or upload your room photo." :
     setup && !submitted && !photos.desk ? "Capture or upload your desk photo." :
     !checks.bright ? "Improve the lighting in front of you." :
@@ -668,7 +686,8 @@ export function useAssessmentProctor({
       }
       const { text } = await scene.read.current(canvas);
       // An ID always carries printed text. A selfie or a face without the card has none.
-      if (!idHasText(text)) {
+      // OCR reads Latin script only, so after two unreadable tries the ID goes to an organizer.
+      if (!idHasText(text) && ++idTextMisses.current < 3) {
         throw new Error("We couldn't see an ID card, only a face. Hold your government photo ID close to the camera so its text is readable, or upload a photo of it.");
       }
       setIdentity(last => ({
@@ -727,6 +746,7 @@ export function useAssessmentProctor({
       setNotice("");
       receive.current(result.session);
       if (document.hidden) flag("tab_hidden", undefined, true);
+      else if (result.pass && (!document.fullscreenElement || !document.hasFocus())) flag("window_left");
     } catch (failure) {
       setError(failure instanceof RequestError ? failure.message : "The server check was interrupted. Try again from this tab.");
     } finally {
@@ -816,7 +836,7 @@ export function useAssessmentProctor({
   // Heartbeats renew the proctor pass and hold this browser's claim on the attempt. They also
   // run while paused, so a paused attempt cannot be taken over from another device.
   useEffect(() => {
-    if (!monitoredAttempt || !status || status.state === "setup" || elsewhere) return;
+    if (!monitoredAttempt || !proctorState || proctorState === "setup" || elsewhere) return;
     let busy = false;
     let cancelled = false;
     let failures = 0;
@@ -863,7 +883,7 @@ export function useAssessmentProctor({
     schedule();
     window.addEventListener("online", heartbeat);
     return () => { cancelled = true; window.clearTimeout(timer); window.removeEventListener("online", heartbeat); };
-  }, [access, browserCheck, cameOnline, elsewhere, monitoredAttempt, sid, status, wentOffline]);
+  }, [access, browserCheck, cameOnline, elsewhere, monitoredAttempt, proctorState, sid, wentOffline]);
 
   const recordTyping = (characters: number) => {
     if (!monitoredAttempt || characters <= 0) return;

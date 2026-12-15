@@ -250,6 +250,36 @@ class AssessmentTests(unittest.TestCase):
         self.assertEqual(started.status_code, 200, started.text)
         self.assertEqual(started.json()["session"]["proctor"]["flags"], 0)
 
+    def test_reopening_a_closed_tab_resumes_without_extra_warnings(self):
+        _, path, headers, browser, auth, _ = self.start_monitored()
+        # Closing the tab reports that the page was hidden, which pauses the attempt.
+        _, paused = self.report(path, auth, "tab_hidden", time.time())
+        self.assertEqual((paused["proctor"]["state"], paused["proctor"]["flags"]), ("paused", 1))
+        reopened = {**browser, "client": str(uuid.uuid4())}
+        resumed = self.client.post(path + "/proctor/ready", headers=headers, json=reopened)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertIn("pass", resumed.json())
+        self.assertEqual(resumed.json()["session"]["proctor"]["flags"], 1)
+
+    def test_retrying_a_second_session_counts_once(self):
+        _, path, headers, browser, _, _ = self.start_monitored()
+        other = {**browser, "client": str(uuid.uuid4())}
+        start = time.time()
+        for attempt in range(5):
+            with patch("time.time", return_value=start + attempt * 9):
+                self.assertEqual(self.client.post(path + "/proctor/ready", headers=headers, json=other).status_code, 409)
+        state = self.client.get(path, headers=headers).json()["proctor"]
+        self.assertEqual((state["flags"], state["state"], self.sid and state["last_incident"]["kind"]),
+                         (1, "active", "duplicate_session"))
+
+    def test_image_backlog_asks_the_candidate_to_retry(self):
+        _, path, headers, browser = self.proctored_attempt()
+        with patch.object(proctoring, "offload", side_effect=proctoring.ImageBusy()):
+            busy = self.client.post(path + "/proctor/ready", headers=headers, json=browser)
+        self.assertEqual(busy.status_code, 503)
+        self.assertEqual(busy.headers["retry-after"], "5")
+        self.assertEqual(self.client.post(path + "/proctor/ready", headers=headers, json=browser).status_code, 200)
+
     def test_setup_requires_screen_share_live_mic_and_identity(self):
         _, path, headers, browser = self.proctored_attempt()
         for field in ("mic_live", "screen_shared"):
