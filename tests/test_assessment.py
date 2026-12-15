@@ -241,6 +241,15 @@ class AssessmentTests(unittest.TestCase):
         review = self.client.get("/v1/evaluation/" + key, headers={"X-Workspace-Key": "local-integration-test"}).json()
         self.assertTrue(any("new browser session" in row["type"] for row in review["events"]))
 
+    def test_rejected_setup_does_not_lock_the_attempt_to_that_browser(self):
+        _, path, headers, browser = self.proctored_attempt()
+        rejected = self.client.post(path + "/proctor/ready", headers=headers, json={**browser, "desk": browser["room"]})
+        self.assertEqual(rejected.status_code, 422)
+        other = {**browser, "client": str(uuid.uuid4())}
+        started = self.client.post(path + "/proctor/ready", headers=headers, json=other)
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(started.json()["session"]["proctor"]["flags"], 0)
+
     def test_setup_requires_screen_share_live_mic_and_identity(self):
         _, path, headers, browser = self.proctored_attempt()
         for field in ("mic_live", "screen_shared"):

@@ -525,11 +525,17 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
         if not (payload.mic_live and payload.screen_shared):
             raise HTTPException(422, "Keep your microphone on and share your entire screen to continue.")
         now = time.time()
-        claim = store.claim_presence(key, payload.client, now, proctoring.PRESENCE_STALE)
-        if claim is False:
-            blocked_second_session(key, access, request)
-            raise HTTPException(409, "This assessment is already open in another browser or device. "
-                                     "Continue there, or close it and wait a minute before starting here.")
+
+        def claim_session():
+            # Claimed only after every check passes, so a rejected photo never locks the
+            # attempt to a browser that has not started.
+            held = store.claim_presence(key, payload.client, now, proctoring.PRESENCE_STALE)
+            if held is False:
+                blocked_second_session(key, access, request)
+                raise HTTPException(409, "This assessment is already open in another browser or device. "
+                                         "Continue there, or close it and wait a minute before starting here.")
+            return held
+
         media = []
         if record["stage"] == "setup":
             if not payload.consent:
@@ -537,9 +543,10 @@ def proctor_ready(key: str, payload: proctoring.BrowserCheck, request: Request, 
             media = proctoring.room_evidence(record, payload, time.time())
             if time.time() >= record["deadline"]:
                 return {"session": view(expire(record))}
+            claim_session()
             event(record, "Microphone signal, camera, lighting and full screen checked. Candidate confirmed one display and extensions disabled.", client_reported=True)
             proctoring.begin(record, payload.client, time.time())
-        elif state["state"] == "active" and state["client"] == payload.client:
+        elif (claim := claim_session()) is None and state["state"] == "active" and state["client"] == payload.client:
             return {"session": view(record), "pass": proctoring.issue(record)}
         else:
             if state["state"] == "active":

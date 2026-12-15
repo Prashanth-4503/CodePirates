@@ -108,6 +108,13 @@ export function monitorMicrophone(stream: MediaStream, handlers: {
       lost();
       return;
     }
+    // A suspended context (browser autoplay policy) reads as pure silence. Judging it would
+    // report a working microphone as muted, so wait until audio is actually flowing.
+    if (audio.state !== "running") {
+      silentSince = 0;
+      void audio.resume().catch(() => {});
+      return;
+    }
     analyser.getFloatTimeDomainData(samples);
     let sum = 0;
     let peak = 0;
