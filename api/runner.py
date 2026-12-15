@@ -24,15 +24,29 @@ ADAPTER = "def postprocess(result):\n    return result\n"
 RUN_SLOTS = BoundedSemaphore(setting("PROOFLOOP_CASE_SLOTS", 3, 32))
 
 def files(source, adapter, args, language):
+    # The harness binds every builtin it calls before candidate code runs, and candidate
+    # globals live in their own scope. Otherwise a solution that redefines exec, compile or
+    # Function replaces the injected postprocess and passes the debug round unrepaired.
     if language == "javascript":
         args_json = json.dumps(json.dumps(args))
         adapter_fn = json.dumps(adapter + "\nreturn postprocess;")
-        return (source + f"\nconst _pl_result = solve(...JSON.parse({args_json}));\n"
-                f"console.log(JSON.stringify(new Function({adapter_fn})()(_pl_result)));\n")
-    return (source + "\nimport json as _pl_json\n"
-            f"_pl_result = solve(*_pl_json.loads({json.dumps(args)!r}))\n"
-            f"_pl_adapter = {{}}\nexec(compile({adapter!r}, 'adapter.py', 'exec'), _pl_adapter)\n"
-            "print(_pl_json.dumps(_pl_adapter['postprocess'](_pl_result), allow_nan=False))\n")
+        return ("const _pl_finish = ((F, parse, stringify, log) => (solve) =>\n"
+                f"  log(stringify(F({adapter_fn})()(solve(...parse({args_json}))))))"
+                "(Function, JSON.parse, JSON.stringify, console.log.bind(console));\n"
+                f"const _pl_solve = (() => {{\n{source}\n;return solve;\n}})();\n_pl_finish(_pl_solve);\n")
+    return ("def _pl_main():\n"
+            "    run, build, namespace = exec, compile, dict\n"
+            "    import json, os\n"
+            "    dumps, loads, write, leave = json.dumps, json.loads, os.write, os._exit\n"
+            "    solution = namespace(__name__='__main__')\n"
+            f"    run(build({source!r}, 'solution.py', 'exec'), solution)\n"
+            f"    result = solution['solve'](*loads({json.dumps(args)!r}))\n"
+            "    harness = namespace()\n"
+            f"    run(build({adapter!r}, 'adapter.py', 'exec'), harness)\n"
+            "    write(1, (dumps(harness['postprocess'](result), allow_nan=False) + '\\n').encode())\n"
+            # Exit before candidate atexit hooks can print a line after the graded output.
+            "    leave(0)\n"
+            "_pl_main()\n")
 
 def initial_adapter(language):
     return "function postprocess(result) {\n  return result;\n}\n" if language == "javascript" else ADAPTER
