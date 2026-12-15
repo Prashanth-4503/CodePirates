@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { request, requestWhenReady } from "../../components/types";
+import {
+  request,
+  requestWhenReady,
+  RequestError,
+} from "../../components/types";
+import { signInPath } from "../../lib/workspace-routes";
 import type {
   CarId,
   Difficulty,
@@ -54,6 +59,14 @@ function storeSeats(seats: Seat[]) {
   sessionStorage.setItem(savedRooms, JSON.stringify(seats.slice(0, 8)));
 }
 
+// An expired login says nothing about the seat. Keep its token so the player
+// resumes the same seat after signing in again.
+function signInAgain(code: string) {
+  location.assign(signInPath("/games?room=" + code));
+}
+
+const lostSeat = [403, 404, 410];
+
 export function useRaceRoom() {
   const [seat, setSeat] = useState<Seat>();
   const [room, setRoom] = useState<RaceRoom>();
@@ -90,6 +103,18 @@ export function useRaceRoom() {
     setConnected(false);
     setError("");
   }, []);
+
+  const forgetSeat = useCallback(
+    (code: string, message = "") => {
+      const updated = savedSeats().filter((entry) => entry.code !== code);
+      storeSeats(updated);
+      history.replaceState(null, "", "/games");
+      setResume(updated[0]);
+      selectSeat();
+      setError(message);
+    },
+    [selectSeat],
+  );
 
   useEffect(() => {
     function readLocation() {
@@ -145,14 +170,10 @@ export function useRaceRoom() {
     }
 
     async function invalid(response: Response) {
+      if (response.status === 401) return signInAgain(seat!.code);
       const payload = await response.json().catch(() => ({}));
       if (signal.aborted) return;
-      const updated = savedSeats().filter((entry) => entry.code !== seat?.code);
-      storeSeats(updated);
-      history.replaceState(null, "", "/games");
-      setResume(updated[0]);
-      selectSeat();
-      setError(payload.detail || "This race seat has expired.");
+      forgetSeat(seat!.code, payload.detail || "This race seat has expired.");
     }
 
     async function connect() {
@@ -170,7 +191,7 @@ export function useRaceRoom() {
           cache: "no-store",
           signal: stream.signal,
         });
-        if ([401, 403, 404, 410].includes(response.status))
+        if (response.status === 401 || lostSeat.includes(response.status))
           return await invalid(response);
         if (!response.ok || !response.body)
           throw new Error("Stream unavailable");
@@ -212,7 +233,7 @@ export function useRaceRoom() {
             cache: "no-store",
             signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
           });
-          if ([401, 403, 404, 410].includes(response.status))
+          if (response.status === 401 || lostSeat.includes(response.status))
             return await invalid(response);
           if (response.ok && !signal.aborted)
             receive((await response.json()) as RaceRoom);
@@ -237,7 +258,7 @@ export function useRaceRoom() {
       controller.abort();
       window.clearTimeout(retry);
     };
-  }, [seat, finished, receive, selectSeat]);
+  }, [seat, finished, receive, forgetSeat]);
 
   function openSeat(credentials: Seat, next?: RaceRoom) {
     const previouslySaved = savedSeats().filter(
@@ -292,6 +313,10 @@ export function useRaceRoom() {
       );
       openSeat({ code: reply.room.code, token: reply.token }, reply.room);
     } catch (failure) {
+      if ((failure as RequestError).status === 401)
+        return location.assign(
+          signInPath(joinCode ? "/games?room=" + joinCode : "/games"),
+        );
       setError((failure as Error).message);
     } finally {
       setBusy("");
@@ -299,13 +324,16 @@ export function useRaceRoom() {
     }
   }
 
-  async function command(action: "car" | "start" | "answer", data?: unknown) {
+  async function command(
+    action: "car" | "start" | "answer" | "kick" | "leave",
+    data?: unknown,
+  ) {
     if (!seat || actionLock.current) return;
     actionLock.current = true;
     setBusy(action);
     setError("");
     try {
-      const next = await request<RaceRoom>(
+      const next = await request<RaceRoom | undefined>(
         "/races/" + seat.code + "/" + action,
         {
           method: "POST",
@@ -314,9 +342,15 @@ export function useRaceRoom() {
           signal: AbortSignal.timeout(6000),
         },
       );
-      receive(next);
+      if (action === "leave") forgetSeat(seat.code);
+      else if (next) receive(next);
     } catch (failure) {
-      if (selectedCode.current === seat.code) {
+      const status = (failure as RequestError).status ?? 0;
+      if (status === 401) {
+        signInAgain(seat.code);
+      } else if (action === "leave" && lostSeat.includes(status)) {
+        forgetSeat(seat.code);
+      } else if (selectedCode.current === seat.code) {
         setError(
           (failure as Error).name === "TimeoutError"
             ? "The server took too long to confirm. Try again if the gate is still open."

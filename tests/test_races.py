@@ -238,6 +238,87 @@ class RaceTests(unittest.TestCase):
                 "previous": [{"code": sid, "token": "x" * 43}]
             }).json(), [])
 
+    def test_lobby_seats_can_be_left_removed_and_reclaimed(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.multiple(store, SQLITE_PATH=Path(folder) / "race.sqlite", DATABASE_URL=""),
+            TestClient(app) as host_client,
+        ):
+            self.login_as(host_client, "candidate")
+            def candidate(email):
+                client = TestClient(app)
+                response = client.post("/v1/account/signup", json={"name": "Driver", "email": email,
+                                       "password": "race-test-password", "invitation": ""})
+                self.assertEqual(response.status_code, 201, response.text)
+                return client
+            stranger, friend = candidate("stranger@example.test"), candidate("friend@example.test")
+            published = []
+            updates = host_client.app.state.race_updates
+            original_publish = updates.publish
+            def record(code, revision, room=None):
+                published.append(revision)
+                original_publish(code, revision, room)
+
+            with patch.object(updates, "publish", side_effect=record):
+                host = host_client.post("/v1/races", json={"name": "Nightshift", "car": "formula"}).json()
+                url = "/v1/races/" + host["room"]["code"]
+                host_seat = {"X-Race-Token": host["token"]}
+                intruder = stranger.post(url + "/join", json={"name": "Intruder", "car": "wedge"}).json()
+                self.assertEqual(friend.post(url + "/join", json={"name": "Friend", "car": "rally"}).status_code, 409)
+
+                # The host frees the seat held by someone who joined with the shared code.
+                removal = {"player": intruder["room"]["you"]["id"]}
+                self.assertEqual(stranger.post(url + "/kick", json={"player": host["room"]["host"]},
+                                               headers={"X-Race-Token": intruder["token"]}).status_code, 403)
+                kicked = host_client.post(url + "/kick", json=removal, headers=host_seat)
+                self.assertEqual(kicked.status_code, 200, kicked.text)
+                self.assertEqual([driver["name"] for driver in kicked.json()["players"]], ["Nightshift"])
+                self.assertEqual(published[-1], kicked.json()["sequence"])
+                self.assertEqual(stranger.get(url, headers={"X-Race-Token": intruder["token"]}).status_code, 403)
+                self.assertEqual(stranger.post(url + "/join", json={"name": "Intruder", "car": "wedge"}).status_code, 403)
+                self.assertEqual(host_client.post(url + "/kick", json=removal, headers=host_seat).status_code, 200)
+
+                # A new tab of the same account reclaims its seat instead of hitting a full room.
+                first_tab = friend.post(url + "/join", json={"name": "Friend", "car": "rally"}).json()
+                second_tab = friend.post(url + "/join", json={"name": "Other tab", "car": "wedge"})
+                self.assertEqual(second_tab.status_code, 200, second_tab.text)
+                reclaimed = second_tab.json()
+                self.assertEqual(reclaimed["room"]["you"]["id"], first_tab["room"]["you"]["id"])
+                self.assertEqual([driver["car"] for driver in reclaimed["room"]["players"]], ["formula", "wedge"])
+                self.assertEqual(friend.get(url, headers={"X-Race-Token": first_tab["token"]}).status_code, 403)
+                friend_seat = {"X-Race-Token": reclaimed["token"]}
+                self.assertEqual(friend.post(url + "/kick", json=removal, headers=friend_seat).status_code, 403)
+                restored_host = host_client.post(url + "/join", json={"name": "nightshift", "car": "formula"}).json()
+                self.assertEqual(restored_host["room"]["you"]["id"], host["room"]["host"])
+                self.assertEqual(host_client.get(url, headers=host_seat).status_code, 403)
+                host_seat = {"X-Race-Token": restored_host["token"]}
+
+                # A guest can give up the seat and come back while the room is in the lobby.
+                self.assertEqual(friend.post(url + "/leave", headers=friend_seat).status_code, 204)
+                self.assertEqual(len(host_client.get(url, headers=host_seat).json()["players"]), 1)
+                self.assertEqual(friend.get(url, headers=friend_seat).status_code, 403)
+                self.assertEqual(friend.post(url + "/join", json={"name": "Friend", "car": "rally"}).status_code, 200)
+
+                # The host leaving closes the room for everyone.
+                before = len(published)
+                self.assertEqual(host_client.post(url + "/leave", headers=host_seat).status_code, 204)
+                self.assertEqual(len(published), before + 1)
+                closed = friend.get(url, headers=friend_seat)
+                self.assertEqual(closed.status_code, 410)
+                self.assertEqual(closed.json()["detail"], "The host closed this room.")
+                self.assertEqual(stranger.post(url + "/join", json={"name": "Late", "car": "wedge"}).status_code, 410)
+
+            started = host_client.post("/v1/races", json={"name": "Nightshift", "car": "formula"}).json()
+            url = "/v1/races/" + started["room"]["code"]
+            host_seat = {"X-Race-Token": started["token"]}
+            guest = friend.post(url + "/join", json={"name": "Friend", "car": "rally"}).json()
+            self.assertEqual(host_client.post(url + "/start", headers=host_seat).status_code, 200)
+            for client, path, seat_token, body in ((friend, "/leave", guest["token"], None),
+                                                   (host_client, "/leave", started["token"], None),
+                                                   (host_client, "/kick", started["token"], {"player": guest["room"]["you"]["id"]})):
+                self.assertEqual(client.post(url + path, json=body, headers={"X-Race-Token": seat_token}).status_code, 409)
+            self.assertEqual(friend.post(url + "/join", json={"name": "Friend", "car": "rally"}).status_code, 409)
+
     def test_option_length_does_not_reveal_the_best_prompt(self):
         questions = [question for groups in BANK.values() for group in groups for question in group]
         longest = 0

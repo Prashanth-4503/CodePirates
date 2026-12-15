@@ -13,7 +13,9 @@ import {
   Flag,
   GraduationCap,
   History,
+  LogOut,
   Radio,
+  UserMinus,
   Users,
   Waypoints,
 } from "lucide-react";
@@ -506,6 +508,20 @@ function Lobby({ race }: { race: RaceController }) {
                             ? "You"
                             : "Ready"}
                       </small>
+                      {host && driver.id !== player.id && (
+                        <button
+                          type="button"
+                          className="pc-text-button pc-remove-driver"
+                          disabled={!!race.busy}
+                          aria-label={"Remove " + driver.name + " from the grid"}
+                          onClick={() =>
+                            void race.command("kick", { player: driver.id })
+                          }
+                        >
+                          <UserMinus size={15} />{" "}
+                          {race.busy === "kick" ? "Removing…" : "Remove"}
+                        </button>
+                      )}
                     </>
                   ) : (
                     <p>Waiting for a second driver</p>
@@ -534,6 +550,19 @@ function Lobby({ race }: { race: RaceController }) {
               <Radio size={15} /> Waiting for the host to start.
             </p>
           )}
+          <button
+            type="button"
+            className="pc-secondary"
+            disabled={!!race.busy}
+            onClick={() => void race.command("leave")}
+          >
+            <LogOut size={15} />{" "}
+            {race.busy === "leave"
+              ? "Leaving…"
+              : host
+                ? "Leave and close room"
+                : "Leave room"}
+          </button>
         </section>
       </div>
       <section className="pc-lobby-garage" aria-label="Change your car">

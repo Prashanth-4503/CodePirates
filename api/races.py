@@ -17,6 +17,7 @@ from .circuit_questions import QUESTIONS, TUTORIAL
 
 router = APIRouter(prefix="/v1/races", dependencies=[Depends(accounts.require_candidate)])
 RaceToken = Annotated[str | None, Header(alias="X-Race-Token")]
+Candidate = Annotated[dict, Depends(accounts.require_candidate)]
 Car = Literal["formula", "wedge", "rally"]
 Difficulty = Literal["easy", "medium", "hard"]
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -61,14 +62,18 @@ class CarChoice(BaseModel):
     car: Car
 
 
+class Removal(BaseModel):
+    player: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
 class Answer(BaseModel):
     gate: int = Field(ge=0, lt=GATES)
     choice: int = Field(ge=0, le=2)
 
 
-def seat(payload):
+def seat(payload, account):
     token = secrets.token_urlsafe(32)
-    return {"id": uuid.uuid4().hex, "name": payload.name, "car": payload.car,
+    return {"id": uuid.uuid4().hex, "account": account, "name": payload.name, "car": payload.car,
             "token": accounts.digest(token), "answers": {}, "seen": recently_seen(payload.previous)}, token
 
 
@@ -91,6 +96,8 @@ def read_room(conn, code):
     if not row:
         raise HTTPException(404, "Room not found. Check your race code.")
     room = json.loads(row[0])
+    if room.get("closed"):
+        raise HTTPException(410, "The host closed this room.")
     if room.get("ruleset") != RULESET:
         raise HTTPException(410, "This room was created on an earlier circuit. Create a new room to race.")
     if time.time() >= room["created"] + ROOM_SECONDS:
@@ -297,12 +304,12 @@ def history(payload: RaceHistory, request: Request):
 
 
 @router.post("", status_code=201)
-def create(payload: HostSetup, request: Request):
+def create(payload: HostSetup, request: Request, user: Candidate):
     with store.db() as connection:
         if not circuit_management.read_settings(connection)["enabled"]:
             raise HTTPException(409, "ProofLoop has paused new Circuit duels. You can still take a solo practice lap.")
     accounts.limit(request, "race-create", 8, 600)
-    player, token = seat(payload)
+    player, token = seat(payload, user["id"])
     for _ in range(8):
         code = "".join(secrets.choice(ALPHABET) for _ in range(6))
         room = {"code": code, "ruleset": RULESET, "created": time.time(), "starts": None, "host": player["id"],
@@ -317,16 +324,28 @@ def create(payload: HostSetup, request: Request):
 
 
 @router.post("/{code}/join")
-def join(code: str, payload: RacerName, request: Request):
+def join(code: str, payload: RacerName, request: Request, user: Candidate):
     accounts.limit(request, "race-join", 24, 300)
-    joining, token = seat(payload)
+    joining, token = seat(payload, user["id"])
     def edit(room):
         if room["starts"] is not None:
             raise HTTPException(409, "This race has already started.")
+        if user["id"] in room.get("removed", ()):
+            raise HTTPException(403, "The host removed you from this room.")
         players = room["players"]
+        own = [p for p in players if p.get("account") == user["id"]]
+        named = next((p for p in players if p["name"].casefold() == payload.name.casefold()), None)
+        # Seat tokens live in one tab's storage. A new tab of the same account
+        # reclaims its seat with a fresh token, which retires the old tab's token.
+        mine = named if named and named.get("account") == user["id"] else None
+        if not mine and len(players) >= 2 and len(own) == 1:
+            mine = own[0]
+        if mine:
+            mine.update(token=joining["token"], car=payload.car)
+            return mine, True
         if len(players) >= 2:
             raise HTTPException(409, "Both seats in this room are taken.")
-        if any(p["name"].casefold() == payload.name.casefold() for p in players):
+        if named:
             raise HTTPException(409, "Choose a different driver name.")
         players.append(joining)
         return joining, True
@@ -360,6 +379,8 @@ async def events(code: str, request: Request, token: RaceToken = None):
         reconcile = time.monotonic() + HEARTBEAT
         try:
             while time.monotonic() < end:
+                if room.get("closed"):
+                    return
                 payload = view(room, revision, participant(room, token))
                 gate = payload["gate"]
                 current = (revision, payload["state"], gate["index"] if gate else None, len(payload["you"]["receipts"]))
@@ -412,6 +433,40 @@ def choose_car(code: str, payload: CarChoice, request: Request, token: RaceToken
         if player["car"] == payload.car:
             return player, False
         player["car"] = payload.car
+        return player, True
+    room, revision, player = mutate(request, code, edit)
+    return view(room, revision, player)
+
+
+@router.post("/{code}/leave", status_code=204)
+def leave(code: str, request: Request, token: RaceToken = None):
+    def edit(room):
+        player = participant(room, token)
+        if room["starts"] is not None:
+            raise HTTPException(409, "The race has started. Your result stays in this room.")
+        if player["id"] == room["host"]:
+            room["closed"] = True
+        else:
+            room["players"].remove(player)
+        return player, True
+    mutate(request, code, edit)
+
+
+@router.post("/{code}/kick")
+def kick(code: str, payload: Removal, request: Request, token: RaceToken = None):
+    def edit(room):
+        player = participant(room, token)
+        if player["id"] != room["host"]:
+            raise HTTPException(403, "Only the host can remove a driver.")
+        if room["starts"] is not None:
+            raise HTTPException(409, "Drivers can't be removed once the race starts.")
+        guest = next((p for p in room["players"] if p["id"] == payload.player != room["host"]), None)
+        if not guest:
+            return player, False
+        room["players"].remove(guest)
+        # The removed account can't rejoin with the shared code. The host's own account stays welcome.
+        if guest.get("account") and guest["account"] != player.get("account"):
+            room.setdefault("removed", []).append(guest["account"])
         return player, True
     room, revision, player = mutate(request, code, edit)
     return view(room, revision, player)
