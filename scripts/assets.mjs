@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 await mkdir("public/monaco", { recursive: true });
 await cp("node_modules/monaco-editor/min/vs", "public/monaco/vs", {
@@ -48,12 +49,22 @@ await Promise.all([
       return null;
     });
     if (existing && checksum(existing) === model.sha256) return;
-    const response = await fetch("https://storage.googleapis.com/mediapipe-models/" + model.path, {
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (!response.ok) throw new Error("Could not download " + model.file + " (" + response.status + ")");
-    const contents = Buffer.from(await response.arrayBuffer());
-    if (checksum(contents) !== model.sha256) throw new Error("Checksum mismatch for " + model.file);
-    await writeFile(target, contents);
+    // A transient network or storage error must not fail the whole deployment build.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await fetch("https://storage.googleapis.com/mediapipe-models/" + model.path, {
+          signal: AbortSignal.timeout(25_000),
+        });
+        if (!response.ok) throw new Error("Could not download " + model.file + " (" + response.status + ")");
+        const contents = Buffer.from(await response.arrayBuffer());
+        if (checksum(contents) !== model.sha256) throw new Error("Checksum mismatch for " + model.file);
+        await writeFile(target, contents);
+        return;
+      } catch (error) {
+        if (attempt === 3) throw error;
+        console.warn("Retrying " + model.file + ": " + (error instanceof Error ? error.message : error));
+        await delay(2000 * attempt);
+      }
+    }
   }),
 ]);
