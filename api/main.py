@@ -800,14 +800,20 @@ def _run(key, request, access, payload=None):
             current["published_runs"][-1]["request_id"] = payload.request_id
     return finish_locked(record, finish)
 
+def window_closes(record):
+    return min((value for value in ((record.get("proctor") or {}).get("window_closes"), record.get("window_closes"))
+                if value is not None), default=float("inf"))
+
 def grade_submission(record, final, automatic=False):
     cases = record["challenge"]["cases"]
+    # Deadlines apply to when the candidate submitted, not to when the grading queue reached it.
+    received = (queued_submission(record) or {}).get("received_at", time.time())
     if record["stage"] == "build":
         results = run_suite(record, cases)
         log_run(record, results, "Build submitted")
         record["build_results"] = results
         record["build_revision"] = record["revisions"][-1]["id"]
-        automatic = automatic or (not final and time.time() >= record["deadline"])
+        automatic = automatic or (not final and received >= record["deadline"])
         if not final and not automatic and all(row["passed"] for row in results):
             public_debug = [row for row in cases if row["debug"] and not row["hidden"]]
             adapter = runner.mutated_adapter(record["challenge"])
@@ -818,13 +824,18 @@ def grade_submission(record, final, automatic=False):
                             else 'return {"result": result}')
                 adapter = runner.mutated_adapter({**record["challenge"], "regression": fallback})
                 reproduction = run_suite(record, public_debug, adapter)
-            automatic = time.time() >= record["deadline"]
-            if not automatic:
-                record["adapter"] = adapter
-                record["stage"] = "debug"
+            # Queue and grading time come back to the candidate, but never past a hard window close.
+            deadline = min(record["deadline"] + time.time() - received, window_closes(record))
+            automatic = time.time() >= deadline
+            if not automatic and any(not row["passed"] and not row["error"] for row in reproduction):
+                record.update(adapter=adapter, stage="debug", deadline=deadline)
                 new_revision = revision(record, "Injected regression")
                 event(record, "Regression injected", revision_id=new_revision)
                 log_run(record, reproduction, "Regression reproduced")
+            elif not automatic:
+                # A debug round without a failing case would award debug points for no repair.
+                final = record["regression_review"] = True
+                event(record, "Regression could not be reproduced", revision_id=record["revisions"][-1]["id"])
         if final or automatic:
             record["stage"] = "expired" if automatic else "complete"
     else:
@@ -832,7 +843,7 @@ def grade_submission(record, final, automatic=False):
         log_run(record, results, "Debug submitted")
         record["debug_results"] = results
         record["debug_revision"] = record["revisions"][-1]["id"]
-        automatic = automatic or (not final and time.time() >= record["deadline"])
+        automatic = automatic or (not final and received >= record["deadline"])
         if all(row["passed"] for row in results) or final or automatic:
             record["stage"] = "expired" if automatic else "complete"
     if record["stage"] in ("complete", "expired"):
@@ -1213,7 +1224,7 @@ def decide_attempt(session_id: str, payload: AttemptDecision, request: Request):
             or (record.get("last_submission") or {}).get("state") == "failed"):
         raise HTTPException(409, "Attempt changed, already decided or still processing. Reopen the scorecard.")
     incidents = [e for e in record["events"] if e.get("incident_kind")]
-    if not incidents and record["stage"] != "disqualified":
+    if not incidents and record["stage"] != "disqualified" and not record.get("regression_review"):
         raise HTTPException(422, "This attempt has no integrity signals.")
     if payload.action == "clear" and record["stage"] == "disqualified":
         raise HTTPException(422, "An interrupted attempt cannot be scored. Offer a retest instead.")
