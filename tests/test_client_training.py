@@ -136,6 +136,70 @@ class ClientTrainingTests(unittest.TestCase):
             self.assertEqual(operator.post("/v1/operations/logout").status_code, 204)
             self.assertEqual(operator.get("/v1/operations").status_code, 401)
 
+    def test_append_cohort_roster_preserves_history_and_blocks_conflicting_ids(self):
+        owner, other = self.admin("north"), self.admin("south")
+        sam = ("Sam", "sam@example.test", "Ops", "E-1")
+        lee = ("Lee", "lee@example.test", "Ops", "E-2")
+
+        def upload(rows, client=owner, name="Ops Team"):
+            return client.post("/v1/training", data={"name": name}, files={"file": xlsx(rows)})
+
+        first = upload([sam]).json()["id"]
+        self.assertNotEqual(upload([sam], other).json()["id"], first)
+        path = "/v1/training/" + first
+        now = int(time.time())
+        plan = dict(name="Baseline", challenge_id="retry-scheduler", opens=iso(now+600), closes=iso(now+4200))
+        self.assertEqual(owner.post(path + "/rounds", json=plan).status_code, 201)
+        merged = upload([sam, lee], name="  OPS  team ").json()
+        self.assertEqual((merged["id"], merged["learners"], merged["added"], merged["skipped"], merged["rounds"]),
+                         (first, 2, 1, 1, 1))
+        self.assertEqual(upload([lee]).json()["added"], 0)
+        self.assertEqual(upload([("New", "new@example.test", "Ops", "E-3"),
+                                 ("Other", "other@example.test", "Ops", "e-1")]).status_code, 409)
+        self.assertEqual(len(owner.get("/v1/training").json()), 1)
+        report = owner.get(path).json()
+        self.assertEqual(len(report["learners"]), 2)
+        self.assertEqual(report["rounds"][0]["count"], 1)
+        self.assertEqual(sorted(len(m["results"]) for m in report["learners"]), [0, 1])
+
+    def test_training_schedule_validation_and_delivery(self):
+        owner = self.admin("training")
+        cohort = owner.post("/v1/training", data={"name": "Engineering"},
+                            files={"file": xlsx([("Sam", "sam@example.test", "Ops", "E-1")])}).json()["id"]
+        path = f"/v1/training/{cohort}"
+        now = int(time.time())
+        plan = dict(name="Baseline", challenge_id="retry-scheduler", opens=iso(now+3600), closes=iso(now+7200))
+        for start, end in [(-60, 3600), (3600, 3500), (3600, 3601), (3600, 9*86400), (366*86400, 367*86400)]:
+            bad = dict(plan, opens=iso(now+start), closes=iso(now+end))
+            self.assertEqual(owner.post(path + "/rounds", json=bad).status_code, 422)
+        naive = dict(plan, opens=plan["opens"].split("+")[0])
+        self.assertEqual(owner.post(path + "/rounds", json=naive).status_code, 422)
+        self.assertEqual(owner.get(path).json()["rounds"], [])
+        with patch.dict(os.environ, {"BREVO_API_KEY": "test", "BREVO_FROM": "team@example.test"}):
+            result = owner.post(path + "/rounds", json=plan).json()
+            self.assertEqual((result["notices"], result["queued"]), (1, 1))
+            self.assertEqual(owner.post(path + "/rounds", json=plan).status_code, 409)
+            sent = []
+            def respond(request):
+                sent.append(json.loads(request.content))
+                return httpx.Response(201, json={"messageId": "test"})
+            original = httpx.Client
+            with patch.object(notifications.httpx, "Client", side_effect=lambda **kw: original(transport=httpx.MockTransport(respond), **kw)):
+                self.assertEqual(notifications.drain(), 1)
+                self.assertEqual(notifications.drain(), 0)
+            self.assertEqual(sent[0]["to"][0]["email"], "sam@example.test")
+            self.assertNotIn("attachment", sent[0])
+            self.assertNotIn("#code=", sent[0]["htmlContent"])
+            self.assertIn("Baseline", sent[0]["subject"])
+            mail = owner.get(path).json()["rounds"][0]["mail"]
+            self.assertEqual(mail["training_scheduled"], {"sent": 1})
+            self.assertEqual(mail["assessment_invite"], {"pending": 1})
+            with store.db() as connection:
+                due = connection.execute("SELECT available_at FROM email_outbox WHERE kind='assessment_invite'").fetchone()[0]
+                self.assertEqual(due, now+2700)
+            soon = owner.post(path + "/rounds", json=dict(plan, name="Practice", opens=iso(now+300))).json()
+            self.assertEqual((soon["notices"], soon["queued"]), (0, 1))
+
     def test_training_rounds_reuse_roster_and_a_signed_in_learner(self):
         owner = self.admin("client-one")
         other = self.admin("client-two")

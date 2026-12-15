@@ -24,8 +24,25 @@ type Round = {
   count: number;
   completed: number;
   retest: boolean;
+  mail?: { training_scheduled?: Delivery; assessment_invite?: Delivery };
   challenges: { id: string; title: string }[];
 };
+type Delivery = Partial<Record<"sent" | "pending" | "failed" | "skipped", number>>;
+function deliveryLabel(status?: Delivery) {
+  if (!status) return "No email queued";
+  return [
+    status.sent && status.sent + " accepted by provider",
+    status.pending && status.pending + " queued",
+    status.failed && status.failed + " failed",
+    status.skipped && status.skipped + " skipped",
+  ].filter(Boolean).join(" · ");
+}
+
+function localDate(ms: number) {
+  const instant = new Date(ms);
+  return new Date(ms - instant.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 type Result = {
   round_id: string;
   status: string;
@@ -173,9 +190,51 @@ export function TrainingCohorts({
   const [learner, setLearner] = useState<Learner>();
   const [error, setError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [dialog, setDialog] = useState<"import" | "append" | "round">();
+  const [formError, setFormError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reload, setReload] = useState(0);
+  const [opening, setOpening] = useState("");
+  const [closing, setClosing] = useState("");
+  const [task, setTask] = useState("");
+  const [query, setQuery] = useState("");
+  const [title, setTitle] = useState("");
   const [pending, setPending] = useState<"cohort" | "round">();
   const cohortId = selected || cohorts?.[0]?.id;
   const detail = report?.id === cohortId ? report : undefined;
+  const normalize = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const existing = cohorts?.filter(item => normalize(item.name) === normalize(title)) ?? [];
+  const duration = challenges.find(item => item.id === task)?.minutes ?? 1;
+  const start = Date.parse(opening);
+  const end = Date.parse(closing);
+  const week = 7 * 86400000;
+  const validStart = Number.isFinite(start);
+  const learners = detail?.learners.filter(person =>
+    [person.name, person.email, person.department, person.employee_id]
+      .some(value => value.toLowerCase().includes(query.trim().toLowerCase())),
+  ) ?? [];
+
+  function show(next: typeof dialog) {
+    if (pending) return;
+    setDialog(next);
+    setTitle(next === "append" ? detail?.name || "" : "");
+    setFormError("");
+    setOpening("");
+    setClosing("");
+    setTask("");
+  }
+
+  function validateDates() {
+    if (!validStart || !Number.isFinite(end)) return "Enter both dates and times.";
+    if (localDate(start) !== opening || localDate(end) !== closing)
+      return "Choose valid local times. Check for a daylight saving change.";
+    if (start <= Date.now()) return "Choose a future opening time.";
+    if (start > Date.now() + 365 * 86400000) return "Open the round within the next 365 days.";
+    if (end <= start) return "The closing time must be after the opening time.";
+    if (end - start < duration * 60000) return "Allow at least " + duration + " minutes for this challenge.";
+    if (end - start > week) return "A round can stay open for up to seven days.";
+    return "";
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -199,31 +258,39 @@ export function TrainingCohorts({
   useEffect(() => {
     if (!cohortId) return;
     const controller = new AbortController();
+    setDetailError("");
     request<Report>("/training/" + cohortId, { signal: controller.signal })
-      .then(setReport)
+      .then(next => { if (!controller.signal.aborted) setReport(next); })
       .catch((failure: Error) => {
         if (!controller.signal.aborted) setDetailError(failure.message);
       });
     return () => controller.abort();
-  }, [cohortId]);
+  }, [cohortId, reload]);
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    if (pending) return;
+    if (dialog === "append" && cohortId) fields.set("target", cohortId);
     setPending("cohort");
-    setError("");
+    setFormError("");
     try {
-      const cohort = await request<Cohort>("/training", {
+      const cohort = await request<Cohort & { added: number; skipped: number; merged: boolean }>("/training", {
         method: "POST",
         data: fields,
       });
-      setCohorts((current) => [cohort, ...(current ?? [])]);
+      setCohorts(current => [cohort, ...(current || []).filter(item => item.id !== cohort.id)]);
+      setNotice((cohort.merged ? "Roster updated. " : "Cohort created. ") +
+        cohort.added + " added · " + cohort.skipped + " already enrolled.");
+      setQuery("");
+      setReport(undefined);
+      setReload(n => n + 1);
       setDetailError("");
       setSelected(cohort.id);
-      form.reset();
+      setDialog(undefined);
     } catch (failure) {
-      setError((failure as Error).message);
+      setFormError((failure as Error).message);
     } finally {
       setPending(undefined);
     }
@@ -233,143 +300,169 @@ export function TrainingCohorts({
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    if (pending || !cohortId) return;
+    const problem = validateDates();
+    if (problem) return setFormError(problem);
     setPending("round");
-    setError("");
+    setFormError("");
     try {
-      await request<Round>("/training/" + cohortId + "/rounds", {
+      const saved = await request<Round & { queued: number; notices: number; advance: boolean }>("/training/" + cohortId + "/rounds", {
         method: "POST",
         data: {
           name: fields.get("name"),
           challenge_id: fields.get("challenge"),
-          opens: new Date(String(fields.get("opens"))).toISOString(),
-          closes: new Date(String(fields.get("closes"))).toISOString(),
+          opens: new Date(start).toISOString(),
+          closes: new Date(end).toISOString(),
         },
       });
-      form.reset();
+      setDialog(undefined);
+      setNotice("Round scheduled. " + (saved.queued
+        ? (saved.advance ? saved.notices + " notices queued now. " + saved.queued + " check-in emails scheduled for " + shortTime(saved.opens - 900) + "."
+          : saved.queued + " check-in emails queued now.")
+        : "No email queued.") + (saved.queued < saved.count ? " Download check-in links for learners without email." : ""));
       setCohorts((current) =>
         current?.map((item) =>
           item.id === cohortId ? { ...item, rounds: item.rounds + 1 } : item,
         ),
       );
-      setReport(await request<Report>("/training/" + cohortId));
+      setReload(n => n + 1);
     } catch (failure) {
-      setError((failure as Error).message);
+      setFormError((failure as Error).message);
     } finally {
       setPending(undefined);
     }
   }
 
   return (
-    <>
+    <div className="cohort-page">
       <div className="dash-heading">
         <div>
           <h1>Training cohorts</h1>
-          <p>
-            Enroll a group once, schedule practice rounds, and track progress
-            over time. Each cohort belongs to your organization. Invited learners
-            use their own accounts to access their assigned rounds.
-          </p>
+          <p>Manage learners, schedule rounds and compare results over time.</p>
         </div>
+        {administrator && <button className="studio-btn accent" disabled={!cohorts}
+          onClick={() => show("import")}><UsersRound size={17}/> Create cohort</button>}
       </div>
       <ErrorBox error={error || detailError} />
-      <div className="team-grid training-overview">
-        <section className="dash-card">
-          <div className="dash-card-title">
-            <h2>
-              <GraduationCap size={18} /> Your cohorts
-            </h2>
-          </div>
-          {!cohorts && !error && <DoodleLoading label="Loading cohorts…" />}
-          {cohorts?.length === 0 && (
-            <p className="ops-muted training-empty">No training cohorts yet.</p>
-          )}
-          <ul className="training-cohort-list">
-            {cohorts?.map((cohort) => (
-              <li key={cohort.id}>
-                <button
-                  type="button"
-                  aria-pressed={cohort.id === cohortId}
-                  disabled={!!pending}
-                  onClick={() => {
-                    setDetailError("");
-                    setSelected(cohort.id);
-                  }}
-                >
-                  <span>
-                    <strong>{cohort.name}</strong>
-                    <small>
-                      {cohort.learners} learners · {cohort.rounds} rounds
-                    </small>
-                  </span>
-                  <ArrowRight size={16} />
-                </button>
-              </li>
-            ))}
-          </ul>
+      {detailError && <button className="table-link" onClick={() => setReload(n => n+1)}>Retry loading progress</button>}
+      {notice && <p role="status" className="cohort-notice">{notice}</p>}
+      {!cohorts && !error && <DoodleLoading label="Loading cohorts…" />}
+      {cohorts?.length === 0 && <section className="dash-card dash-empty">
+        <GraduationCap size={30} />
+        <h2>No training cohorts yet</h2>
+        <p>{administrator ? "Create your first cohort with an Excel roster." : "Cohorts appear here once your administrator imports learners."}</p>
+      </section>}
+      {!!cohorts?.length && (
+        <section className="dash-card cohort-bar">
+          <label>Selected cohort
+            <select value={cohortId} disabled={!!pending} onChange={e => {
+              setNotice(""); setDetailError(""); setQuery(""); setSelected(e.target.value);
+            }}>
+              {cohorts.map(item => <option value={item.id} key={item.id}>
+                {item.name} · {item.learners} learners · {item.rounds} rounds
+                {cohorts.some(other => other.id !== item.id && normalize(other.name) === normalize(item.name)) ? " · " + item.id.slice(0,6) : ""}
+              </option>)}
+            </select>
+          </label>
+          {detail && <div className="cohort-actions">
+            {administrator && <button className="studio-btn quiet" onClick={() => show("append")}>
+              <UsersRound size={16} /> Add learners
+            </button>}
+            <a className="studio-btn quiet" href={"/api/v1/training/" + detail.id + "/progress.xlsx"}>
+              <Download size={16} /> Export progress
+            </a>
+          </div>}
         </section>
-        {administrator && (
-          <section className="dash-card">
-            <div className="dash-card-title">
-              <h2>
-                <UsersRound size={17} /> Create a cohort
-              </h2>
+      )}
+      {administrator && (dialog === "import" || dialog === "append") && (
+        <Modal title={dialog === "append" ? "Add learners" : "Create a cohort"} close={() => show(undefined)}>
+          <form className="cohort-form" onSubmit={create}>
+            <label>Cohort name
+              <input name="name" value={title} onChange={e => setTitle(e.target.value)}
+                readOnly={dialog === "append"} required maxLength={100} placeholder="Engineering onboarding" />
+            </label>
+            <p>{dialog === "append" || existing.length
+              ? "New learners will join this cohort for future rounds. Existing learners and scheduled rounds stay unchanged."
+              : "Using an existing cohort name adds new learners to that roster."}</p>
+            <label>Learner roster (.xlsx)
+              <input type="file" name="file" accept=".xlsx" required />
+            </label>
+            <p>Include Name and Email in the first row. Department and Employee ID are optional.</p>
+            <a className="table-link" href="/api/v1/training/template.xlsx">
+              <Download size={15} /> Download Excel template
+            </a>
+            <ErrorBox error={formError}/>
+            <button className="studio-btn accent" disabled={!!pending || !title.trim()}>
+              {pending ? "Importing…" : dialog === "append" || existing.length ? "Add learners" : "Create cohort"}
+            </button>
+          </form>
+        </Modal>
+      )}
+      {administrator && dialog === "round" && detail && (
+        <Modal title="Schedule a round" close={() => show(undefined)}>
+          <form className="cohort-form" onSubmit={schedule} onChange={() => setFormError("")}>
+            <p><strong>{detail.name}</strong> · {detail.learners.length} learners</p>
+            <label>Round name
+              <input name="name" required maxLength={100} placeholder="Baseline assessment" />
+            </label>
+            <label>Challenge
+              <select name="challenge" required value={task} onChange={e => setTask(e.target.value)}>
+                <option value="" disabled>Choose a published challenge</option>
+                {challenges.map(challenge => (
+                  <option value={challenge.id} key={challenge.id}>{challenge.title} · {challenge.minutes} min</option>
+                ))}
+              </select>
+            </label>
+            <div className="training-time-fields">
+              <label>Opens
+                <input type="datetime-local" name="opens" required value={opening}
+                  min={localDate(Date.now()+60000)} max={localDate(Date.now()+365*86400000)}
+                  onChange={e => setOpening(e.target.value)} />
+              </label>
+              <label>Closes
+                <input type="datetime-local" name="closes" required value={closing}
+                  min={validStart ? localDate(start + duration*60000) : undefined}
+                  max={validStart ? localDate(start + week) : undefined}
+                  onChange={e => setClosing(e.target.value)} />
+              </label>
             </div>
-            <form className="drive-form-fields" onSubmit={create}>
-              <label>
-                Cohort name
-                <input
-                  name="name"
-                  required
-                  maxLength={100}
-                  placeholder="Engineering onboarding"
-                />
-              </label>
-              <label>
-                Learner roster
-                <input type="file" name="file" accept=".xlsx" required />
-              </label>
-              <a className="table-link" href="/api/v1/training/template.xlsx">
-                <Download size={15} /> Download Excel template
-              </a>
-              <button className="studio-btn accent" disabled={!!pending}>
-                {pending === "cohort" ? "Importing…" : "Create cohort"}
-              </button>
-            </form>
-          </section>
-        )}
-      </div>
+            <p>Times in {Intl.DateTimeFormat().resolvedOptions().timeZone}. {task && "Allow at least " + duration + " minutes. "}Maximum window of 7 days.</p>
+            {opening && closing && validateDates() && <p role="alert">{validateDates()}</p>}
+            <p>{emailMode === "live"
+              ? validStart && start - Date.now() <= 900000
+                ? "We’ll queue one check-in email per learner now."
+                : "We’ll email learners when you schedule, then send check-in links and QR codes 15 minutes before opening."
+              : "Email is limited or disabled. Download the private check-in links after scheduling."}</p>
+            <ErrorBox error={formError}/>
+            <button className="studio-btn accent" disabled={!!pending || !challenges.length || !!(opening && closing && validateDates())}>
+              {pending ? "Scheduling…" : "Schedule round"}
+            </button>
+          </form>
+        </Modal>
+      )}
       {cohortId && !detail && !detailError && (
         <DoodleLoading label="Loading cohort progress…" />
       )}
       {detail && (
         <div className="training-detail">
-          <div className="dash-heading">
-            <div>
-              <h2>{detail.name}</h2>
-              <p>{detail.learners.length} learners</p>
-            </div>
-            <a
-              className="studio-btn quiet"
-              href={"/api/v1/training/" + detail.id + "/progress.xlsx"}
-            >
-              <Download size={16} /> Export progress
-            </a>
-          </div>
-          <CohortProgress report={detail} />
-          <div className="team-grid">
-            <section className="dash-card">
-              <div className="dash-card-title">
-                <h2>
-                  <CalendarDays size={17} /> Assessment rounds
-                </h2>
+          <section className="dash-card cohort-rounds">
+            <div className="dash-card-title">
+              <h2><CalendarDays size={17} /> Assessment rounds</h2>
+              <div className="cohort-actions">
+                <button className="table-link" onClick={() => setReload(n => n+1)}>Refresh</button>
+                {administrator && <button className="studio-btn accent" onClick={() => show("round")} disabled={!challenges.length}>
+                  Schedule a round
+                </button>}
               </div>
+            </div>
+            {administrator && !challenges.length && <p className="training-help">Publish a challenge to schedule a round.</p>}
               {detail.rounds.length === 0 && (
                 <p className="ops-muted training-empty">
                   Schedule a baseline round to get started.
                 </p>
               )}
               <ul className="training-round-list">
-                {detail.rounds.map((round) => (
+                {[...detail.rounds].reverse().map((round) => (
                   <li key={round.id}>
                     <div>
                       <strong>{round.name}</strong>{" "}
@@ -388,6 +481,10 @@ export function TrainingCohorts({
                     <p>
                       {shortTime(round.opens)} to {shortTime(round.closes)}
                     </p>
+                    {administrator && <div className="round-mail">
+                      {round.mail?.training_scheduled && <p>Schedule notice · {deliveryLabel(round.mail.training_scheduled)}</p>}
+                      <p>Check-in email · {deliveryLabel(round.mail?.assessment_invite)}</p>
+                    </div>}
                     <div className="training-links">
                       <button
                         className="table-link"
@@ -411,67 +508,14 @@ export function TrainingCohorts({
                 ))}
               </ul>
             </section>
-            {administrator && (
-              <section className="dash-card">
-                <div className="dash-card-title">
-                  <h2>Schedule a round</h2>
-                </div>
-                <form
-                  className="drive-form-fields"
-                  onSubmit={schedule}
-                  key={detail.id}
-                >
-                  <label>
-                    Round name
-                    <input
-                      name="name"
-                      required
-                      maxLength={100}
-                      placeholder="Baseline assessment"
-                    />
-                  </label>
-                  <label>
-                    Challenge
-                    <select name="challenge" required defaultValue="">
-                      <option value="" disabled>
-                        Choose a published challenge
-                      </option>
-                      {challenges.map((challenge) => (
-                        <option value={challenge.id} key={challenge.id}>
-                          {challenge.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="training-time-fields">
-                    <label>
-                      Opens
-                      <input type="datetime-local" name="opens" required />
-                    </label>
-                    <label>
-                      Closes
-                      <input type="datetime-local" name="closes" required />
-                    </label>
-                  </div>
-                  <p>
-                    {emailMode === "live"
-                      ? "Check-in invitations are queued for 15 minutes before opening."
-                      : "Download the private check-in links to share with your learners."}
-                  </p>
-                  <button
-                    className="studio-btn accent"
-                    disabled={!!pending || !challenges.length}
-                  >
-                    {pending === "round" ? "Scheduling…" : "Schedule round"}
-                  </button>
-                </form>
-              </section>
-            )}
-          </div>
-          <section className="dash-card">
+          <CohortProgress report={detail} />
+          <section className="dash-card cohort-roster">
             <div className="dash-card-title">
-              <h2>Learner progress</h2>
+              <h2>Learner progress ({learners.length})</h2>
+              <input type="search" aria-label="Search learners" placeholder="Name, email, ID or department"
+                value={query} onChange={e => setQuery(e.target.value)} />
             </div>
+            {!learners.length && <p className="training-help">No matching learners.</p>}
             <div className="dash-table-wrap">
               <table className="dash-table">
                 <thead>
@@ -484,7 +528,7 @@ export function TrainingCohorts({
                   </tr>
                 </thead>
                 <tbody>
-                  {detail.learners.map((person) => {
+                  {learners.map((person) => {
                     const final = person.results.filter((result) => result.score !== null);
                     const latest = final.at(-1)?.score;
                     return (
@@ -572,9 +616,9 @@ export function TrainingCohorts({
               </tbody>
             </table>
           </div>
-          {!learner.results.length && <p>No rounds have been scheduled.</p>}
+          {!learner.results.length && <p>This learner has no assigned rounds.</p>}
         </Modal>
       )}
-    </>
+    </div>
   );
 }

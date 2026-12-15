@@ -60,25 +60,63 @@ def cohorts(request: Request):
 
 
 @router.post("", status_code=201)
-def create_cohort(request: Request, file: Annotated[UploadFile, File()], name: Annotated[str, Form(max_length=100)]):
+def create_cohort(request: Request, file: Annotated[UploadFile, File()], name: Annotated[str, Form(max_length=100)],
+                  target: Annotated[str | None, Form(max_length=64)] = None):
     user = accounts.require(request, admin=True)
-    name = name.strip()
+    name = " ".join(name.split())
     if not name:
         raise HTTPException(422, "Enter a cohort name.")
     if not file.filename or not file.filename.lower().endswith(".xlsx"):
         raise HTTPException(422, "Choose an .xlsx workbook.")
     roster = drives.read_roster(file.file.read(drives.MAX_FILE + 1))
-    key, created = uuid.uuid4().hex, int(time.time())
+    workspace = user["workspace_id"]
     with store.db() as connection:
-        connection.execute(store.sql("INSERT INTO training_cohorts (id, workspace_id, name, created) VALUES (?, ?, ?, ?)"),
-                           (key, user["workspace_id"], name, created))
-        with closing(connection.cursor()) as cursor:
-            cursor.executemany(store.sql("""
-                INSERT INTO training_members (id, cohort_id, name, email, department, external_id)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """), [(uuid.uuid4().hex, key, row["name"], row["email"], row["department"], row["external_id"])
-                   for row in roster])
-    return dict(id=key, name=name, created=created, learners=len(roster), rounds=0)
+        # Serialize lookup and creation even when two uploads create the first cohort.
+        connection.execute(store.sql("UPDATE workspaces SET name = name WHERE id = ?"), (workspace,))
+        existing = connection.execute(store.sql("""
+            SELECT id, name, created FROM training_cohorts
+            WHERE workspace_id = ? ORDER BY created, id
+        """), (workspace,)).fetchall()
+        matches = [row for row in existing if " ".join(row[1].split()).casefold() == name.casefold()]
+        if target:
+            matches = [row for row in matches if row[0] == target]
+            if not matches:
+                raise HTTPException(409, "The selected cohort changed. Refresh and try again.")
+        if len(matches) > 1:
+            raise HTTPException(409, "Several cohorts already have this name. Select one and use Add learners.")
+        if matches:
+            key, name, created = matches[0]
+            owned_cohort(connection, workspace, key, lock=True)
+        else:
+            key, created = uuid.uuid4().hex, int(time.time())
+            connection.execute(store.sql("INSERT INTO training_cohorts (id, workspace_id, name, created) VALUES (?, ?, ?, ?)"),
+                               (key, workspace, name, created))
+        members = connection.execute(store.sql(
+            "SELECT email, external_id FROM training_members WHERE cohort_id = ?"
+        ), (key,)).fetchall()
+        by_email = {email.casefold(): employee.casefold() for email, employee in members}
+        by_id = {employee.casefold(): email.casefold() for email, employee in members if employee}
+        additions = []
+        for row in roster:
+            email, employee = row["email"].casefold(), row["external_id"].casefold()
+            if employee and (by_id.get(employee, email) != email or by_email.get(email) not in (None, "", employee)):
+                raise HTTPException(409, f"Employee ID conflict for {email}. Correct the roster and upload again.")
+            if email not in by_email:
+                additions.append((uuid.uuid4().hex, key, row["name"], row["email"], row["department"], row["external_id"]))
+        total = len(members) + len(additions)
+        if total > drives.MAX_ROSTER:
+            raise HTTPException(422, f"A cohort can contain at most {drives.MAX_ROSTER} learners.")
+        if additions:
+            with closing(connection.cursor()) as cursor:
+                cursor.executemany(store.sql("""
+                    INSERT INTO training_members (id, cohort_id, name, email, department, external_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """), additions)
+        rounds = connection.execute(store.sql(
+            "SELECT COUNT(*) FROM training_rounds WHERE cohort_id = ?"
+        ), (key,)).fetchone()[0]
+    return dict(id=key, name=name, created=created, learners=total, rounds=rounds,
+                merged=bool(matches), added=len(additions), skipped=len(roster) - len(additions))
 
 
 class RoundPlan(BaseModel):
@@ -92,25 +130,46 @@ class RoundPlan(BaseModel):
 def schedule_round(cohort_id: str, payload: RoundPlan, request: Request):
     user = accounts.require(request, admin=True)
     workspace = user["workspace_id"]
+    if not payload.name.strip():
+        raise HTTPException(422, "Enter a round name.")
+    if payload.opens.utcoffset() is None or payload.closes.utcoffset() is None:
+        raise HTTPException(422, "Include the time zone for both dates.")
+    if payload.closes <= payload.opens:
+        raise HTTPException(422, "The closing time must be after the opening time.")
     name, opens, closes, pool = drives.campaign_plan(workspace, payload.name, payload.opens, payload.closes, [payload.challenge_id])
     drive_id, encoded = uuid.uuid4().hex, drives.freeze(pool)
     with store.db() as connection:
         cohort = owned_cohort(connection, workspace, cohort_id, lock=True)
+        if opens <= time.time():
+            raise HTTPException(422, "Choose a future opening time.")
+        if connection.execute(store.sql("""
+            SELECT 1 FROM training_rounds t JOIN drives d ON d.id = t.drive_id
+            WHERE t.cohort_id = ? AND d.name = ? AND d.opens = ? AND d.closes = ?
+        """), (cohort_id, name, opens, closes)).fetchone():
+            raise HTTPException(409, "This round is already scheduled. Refresh to see it.")
         members = connection.execute(store.sql("""
             SELECT id, name, email, department, external_id FROM training_members WHERE cohort_id = ?
         """), (cohort_id,)).fetchall()
         connection.execute(store.sql("INSERT INTO drives (id, workspace_id, name, opens, closes, challenges) VALUES (?, ?, ?, ?, ?, ?)"),
                            (drive_id, workspace, name, opens, closes, encoded))
         connection.execute(store.sql("INSERT INTO training_rounds (drive_id, cohort_id) VALUES (?, ?)"), (drive_id, cohort_id))
+        queued = notices = 0
+        advance = opens - 900 > time.time()
         for member_id, learner_name, email, department, external_id in members:
             person = dict(name=learner_name, email=email, department=department, external_id=external_id)
             code = drives.add_invite(connection, drive_id, person, payload.challenge_id)
             connection.execute(store.sql("INSERT INTO training_invites (code, member_id) VALUES (?, ?)"), (code, member_id))
             if not user["demo"]:
-                notifications.schedule_invitation(connection, code, person, name, opens, closes, cohort=cohort["name"])
+                queued += notifications.schedule_invitation(connection, code, person, name, opens, closes, cohort=cohort["name"])
+                if advance:
+                    notices += notifications.enqueue(connection, "training_scheduled", code, email, {
+                        "name": learner_name, "assessment": name, "cohort": cohort["name"],
+                        "opens": opens, "closes": closes,
+                    }, expires=opens - 900)
         if not user["demo"]:
             notifications.schedule_summary(connection, workspace, drive_id, name, closes, cohort=cohort["name"])
-    return drives.drive_view((drive_id, name, opens, closes, encoded), Counter(invited=len(members)))
+    result = drives.drive_view((drive_id, name, opens, closes, encoded), Counter(invited=len(members)))
+    return {**result, "queued": queued, "notices": notices, "advance": advance}
 
 
 def round_result(data):
@@ -197,14 +256,17 @@ def overview(workspace_id, cohort_id):
                 frozen = snapshot[challenge["id"]]
                 challenge.update({k: frozen.get(k) for k in ("version", "minutes", "budget", "scoring_version")})
             rounds[row[0]] = day
-        for member_id, drive_id, session_id, data in connection.execute(store.sql("""
-            SELECT m.id, d.id, i.session_id, s.data FROM training_rounds t
+        mail = {}
+        for member_id, drive_id, session_id, data, code in connection.execute(store.sql("""
+            SELECT m.id, d.id, i.session_id, s.data, i.code FROM training_rounds t
             JOIN drives d ON d.id = t.drive_id
             JOIN drive_invites i ON i.drive_id = d.id JOIN training_invites f ON f.code = i.code
             JOIN training_members m ON m.id = f.member_id AND m.cohort_id = t.cohort_id
             LEFT JOIN sessions s ON s.id = i.session_id
             WHERE t.cohort_id = ? AND d.workspace_id = ? ORDER BY d.opens, d.id
         """), (cohort_id, workspace_id)):
+            for kind in ("assessment_invite", "training_scheduled"):
+                mail[notifications.mail_id(kind, code, learners[member_id]["email"])] = (drive_id, kind)
             result = round_result(data)
             day = rounds[drive_id]
             if result["status"] == "invited" and day["status"] == "closed":
@@ -214,6 +276,15 @@ def overview(workspace_id, cohort_id):
             day["completed"] += result["status"] in ("complete", "auto_submitted", "review")
             day["finalized"] += result["score"] is not None
             learners[member_id]["results"].append(dict(round_id=drive_id, session_id=session_id, **result))
+        ids = list(mail)
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            placeholders = ",".join("?" for _ in batch)
+            for key, status in connection.execute(store.sql(
+                f"SELECT id, status FROM email_outbox WHERE id IN ({placeholders})"
+            ), batch):
+                day_id, kind = mail[key]
+                rounds[day_id].setdefault("mail", {}).setdefault(kind, Counter())[status] += 1
     comparison = progress_comparison(rounds.values(), learners.values())
     return {**cohort, "learners": list(learners.values()), "rounds": list(rounds.values()), "comparison": comparison}
 

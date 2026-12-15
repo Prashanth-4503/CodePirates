@@ -27,3 +27,97 @@
 .dash-card > .training-help { border-top: 1px solid var(--studio-line); }
 .training-help p { margin: 0; }
 .training-help p + p { margin-top: 5px; }
+
+.cohort-page, .cohort-page .dash-card, .cohort-page .dialog,
+.cohort-page .training-detail, .cohort-page .dash-card-title > * { min-width: 0; }
+.cohort-page .cohort-bar, .cohort-page .dash-card-title, .cohort-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cohort-page .cohort-bar { padding: 16px 20px; align-items: end; gap: 16px; }
+.cohort-bar > label { flex: 1 1 300px; }
+.cohort-bar label, .cohort-form label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cohort-bar select, .cohort-form :is(select,input) {
+  font-weight: 400;
+  font-size: 14px;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+}
+.cohort-page .cohort-actions { justify-content: flex-end; gap: 10px; }
+.cohort-page .training-detail { margin-top: 16px; }
+.cohort-page .cohort-rounds { margin-bottom: 16px; }
+.cohort-page .dash-card-title { padding: 15px 20px; }
+.cohort-page .dash-card-title h2 { margin: 0; }
+.cohort-page .training-round-list { padding: 0; margin: 0; list-style: none; }
+.cohort-page .training-round-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 16px 20px;
+  margin: 0;
+  gap: 5px 16px;
+  overflow-wrap: anywhere;
+}
+.cohort-page .training-round-list li + li { border-top: 1px solid var(--studio-line); }
+.cohort-page .training-round-list li > p, .cohort-page .round-mail p { margin: 0; line-height: 1.5; }
+.cohort-page .training-round-list li > div { gap: 6px 12px; min-width: 0; }
+.cohort-page .training-round-list .round-mail { margin-top: 4px; color: var(--studio-muted); font-size: 13px; }
+.cohort-page .training-round-list .training-links {
+  grid-column: 2;
+  grid-row: 1 / 5;
+  align-self: center;
+  justify-content: flex-end;
+  margin: 0;
+}
+.cohort-page .training-empty { padding: 18px 20px; }
+.cohort-roster input[type=search] { width: min(100%, 300px); }
+.cohort-page .dash-table-wrap { overflow-x: auto; max-width: 100%; }
+.cohort-roster .dash-table td:first-child {
+  min-width: 185px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cohort-notice {
+  padding: 12px 16px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  background: var(--good-wash);
+  color: var(--good);
+}
+.cohort-page .overlay { grid-template-columns: minmax(0,1fr); }
+.cohort-form { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; margin-top: 18px; }
+.cohort-form p { font-size: 14px; line-height: 1.5; margin: 0; color: var(--studio-muted); overflow-wrap: anywhere; }
+.cohort-form p[role=alert] { color: var(--danger); }
+.cohort-form .table-link { justify-self: start; }
+.cohort-form .training-time-fields {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 12px;
+}
+@media(max-width: 800px) {
+  .cohort-page .training-round-list li { grid-template-columns: minmax(0,1fr); }
+  .cohort-page .training-round-list .training-links {
+    grid-area: auto;
+    justify-content: flex-start;
+    margin-top: 8px;
+  }
+  .cohort-page .cohort-actions { justify-content: flex-start; }
+}
+@media(max-width: 600px) {
+  .cohort-page .cohort-bar, .cohort-page .dash-card-title,
+  .cohort-page .training-round-list li { padding: 14px; }
+  .cohort-form .training-time-fields { grid-template-columns: minmax(0,1fr); }
+  .cohort-roster input[type=search], .cohort-page .cohort-actions { width: 100%; }
+  .cohort-bar .studio-btn { flex: 1 1 auto; }
+}

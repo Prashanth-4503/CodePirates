@@ -52,13 +52,17 @@ def mail_mode():
     return "live"
 
 
+def mail_id(kind, event, recipient):
+    return hashlib.sha256(f"{kind}:{event}:{recipient}".encode()).hexdigest()
+
+
 def enqueue(connection, kind, event, recipient, data, due=None, expires=None):
     if mail_mode() == "disabled" or not recipient:
         return False
     if mail_mode() == "test" and recipient.casefold() != os.environ["RESEND_TEST_RECIPIENT"].casefold():
         return False
     now = int(time.time())
-    key = hashlib.sha256(f"{kind}:{event}:{recipient}".encode()).hexdigest()
+    key = mail_id(kind, event, recipient)
     return bool(connection.execute(store.sql("""
         INSERT INTO email_outbox (id, kind, recipient, data, available_at, expires)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING
@@ -181,6 +185,13 @@ def message(kind, data):
         intro = "This link expires in 30 minutes. If you didn’t ask for a reset, you can ignore this email."
         link = origin + "/reset-password#token=" + quote(data["token"], safe="")
         action = "Reset password"
+    elif kind == "training_scheduled":
+        subject, tag, title = f"Training scheduled · {assessment}", "Training cohort", assessment
+        intro = (f"Hi {name}, your training round for {data['cohort']} is scheduled. "
+                 "We’ll email your private check-in link and QR code about 15 minutes before it opens. "
+                 "Use this email address to sign in or create your candidate account.")
+        link, action = origin + "/sign-in", "Sign in to ProofLoop"
+        details = [("Opens", schedule_time(data["opens"])), ("Closes", schedule_time(data["closes"]))]
     elif kind in ("assessment_invite", "training_reminder"):
         cohort = data.get("cohort")
         subject, tag, title = f"Your ProofLoop check-in · {assessment}", "Assessment invitation", assessment
@@ -245,6 +256,7 @@ EMAIL_VISUALS = {
     "password_reset": ("security", "#f0ecfa"),
     "assessment_invite": ("notebook", "#f0ecfa"),
     "training_reminder": ("notebook", "#f4edd9"),
+    "training_scheduled": ("notebook", "#f0ecfa"),
     "candidate_complete": ("finish", "#eef3df"),
     "evaluator_summary": ("checklist", "#eef3df"),
     "phone_review": ("security", "#f0ecfa"),
@@ -360,7 +372,7 @@ def claim(now):
             UPDATE email_outbox SET claim_id = ?, claim_until = ?, attempts = attempts + 1
             WHERE id = (SELECT id FROM email_outbox WHERE status = 'pending'
                         AND available_at <= ? AND claim_until <= ? ORDER BY
-                        CASE WHEN kind IN ('assessment_invite','password_reset','team_invite','admin_invite') THEN 0
+                        CASE WHEN kind IN ('assessment_invite','training_scheduled','password_reset','team_invite','admin_invite') THEN 0
                              WHEN kind = 'phone_review' THEN 1 ELSE 2 END, available_at, id LIMIT 1)
               AND status = 'pending' AND claim_until <= ?
             RETURNING id, kind, recipient, data, expires, attempts
