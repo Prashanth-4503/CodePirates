@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, MailCheck } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Logo } from "./identity";
 import { DoodleLoading } from "./doodle-loading";
 import { requestWhenReady } from "./types";
@@ -50,29 +50,47 @@ export function EmailVerification() {
   const [error, setError] = useState("");
   const [invitationLost, setInvitationLost] = useState(false);
   const started = useRef(false);
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    const token = new URLSearchParams(window.location.hash.slice(1)).get(
+    const value = new URLSearchParams(window.location.hash.slice(1)).get(
       "token",
     );
     // Drop the token from history and the address bar before it is spent.
     history.replaceState(null, "", location.pathname);
-    if (token?.length !== 43) {
+    if (value?.length !== 43) {
       setError("This verification link is incomplete.");
       return;
     }
-    requestWhenReady<{ invitation_accepted: boolean | null }>(
-      "/account/verify",
-      { method: "POST", data: { token } },
-    )
-      .then((result) => {
-        if (result.invitation_accepted === false) setInvitationLost(true);
-        else location.replace("/workspace");
-      })
-      .catch((failure: Error) => setError(failure.message));
+    setToken(value);
   }, []);
+
+  async function confirm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!token || busy) return;
+    const password = new FormData(event.currentTarget).get("password");
+    setBusy(true);
+    setError("");
+    try {
+      const result = await requestWhenReady<{ invitation_accepted: boolean | null }>(
+        "/account/verify",
+        { method: "POST", data: { token, password } },
+      );
+      if (result.invitation_accepted === false) {
+        setToken("");
+        setInvitationLost(true);
+      } else {
+        location.replace("/workspace");
+      }
+    } catch (failure) {
+      setError((failure as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <main className="public-site recovery-page">
@@ -87,7 +105,20 @@ export function EmailVerification() {
           <MailCheck size={23} aria-hidden="true" />
         </div>
         <h1>Confirm your email</h1>
-        {error ? (
+        {token ? (
+          <form onSubmit={confirm}>
+            <p>Set the password you’ll use to sign in after confirming your email.</p>
+            <label>
+              New password
+              <input name="password" type="password" autoComplete="new-password"
+                minLength={12} maxLength={128} required />
+            </label>
+            <ErrorBox error={error} />
+            <button className="studio-btn accent portal-submit" disabled={busy}>
+              {busy ? "Confirming…" : "Set password and confirm"}
+            </button>
+          </form>
+        ) : error ? (
           <>
             <ErrorBox error={error} />
             <p>

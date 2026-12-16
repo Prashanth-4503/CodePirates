@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -127,6 +128,14 @@ def initialize(probe=None):
         if DATABASE_URL:
             connection.execute("SELECT pg_advisory_xact_lock(368604941)")
         connection.execute("CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+        connection.execute("""CREATE TABLE IF NOT EXISTS challenge_catalog_revision (
+            id INTEGER PRIMARY KEY CHECK (id = 1), revision TEXT NOT NULL
+        )""")
+        if DATABASE_URL:
+            connection.execute("ALTER TABLE challenge_catalog_revision ENABLE ROW LEVEL SECURITY")
+        connection.execute(sql("""
+            INSERT INTO challenge_catalog_revision (id, revision) VALUES (1, ?) ON CONFLICT DO NOTHING
+        """), (uuid.uuid4().hex,))
         connection.execute("CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, data TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0)")
         connection.execute("""CREATE TABLE IF NOT EXISTS assessment_jobs (
             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
@@ -335,10 +344,17 @@ def get(table, key):
         data["_revision"] = row[1]
     return data
 
+def challenge_catalog_revision():
+    with db() as connection:
+        return connection.execute("SELECT revision FROM challenge_catalog_revision WHERE id = 1").fetchone()[0]
+
+
 def write_challenge(record):
     with db() as connection:
         connection.execute(sql("INSERT INTO challenges (id, data) VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data"),
                            (record["id"], json.dumps(record)))
+        connection.execute(sql("UPDATE challenge_catalog_revision SET revision = ? WHERE id = 1"),
+                           (uuid.uuid4().hex,))
 
 def create_session(record):
     with db() as connection:
