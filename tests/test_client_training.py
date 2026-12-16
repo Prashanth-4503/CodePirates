@@ -336,7 +336,7 @@ class ClientTrainingTests(unittest.TestCase):
         with store.db() as connection:
             self.assertIsNone(connection.execute("SELECT account_id FROM training_members").fetchone()[0])
             token = json.loads(connection.execute("SELECT data FROM email_outbox WHERE kind = 'verify_email'").fetchone()[0])["token"]
-        self.assertEqual(learner.post("/v1/account/verify", json={"token": token}).status_code, 200)
+        self.assertEqual(learner.post("/v1/account/verify", json={"token": token, "password": "A fresh password from the owner"}).status_code, 200)
         self.assertEqual(learner.post("/v1/check-in/begin", json={"code": code}).status_code, 200)
 
     def test_admin_generates_and_publishes_validated_workspace_challenge(self):

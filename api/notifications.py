@@ -174,7 +174,7 @@ def message(kind, data):
         link, action = origin + "/workspace", "Open your workspace"
     elif kind == "verify_email":
         subject, tag, title = "Confirm your ProofLoop email", "Account security", "Confirm your email"
-        intro = ("Someone created a ProofLoop account with this address. Confirm it to finish setting up. "
+        intro = ("Someone created a ProofLoop account with this address. Confirm it and set your password to finish setting up. "
                  "This link expires in 24 hours. If this wasn’t you, you can ignore this email.")
         link = origin + "/verify-email#token=" + quote(data["token"], safe="")
         action = "Confirm email"

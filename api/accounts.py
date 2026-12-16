@@ -302,6 +302,12 @@ def _login(payload: Login, request: Request, response: Response):
         raise HTTPException(401, "Email or password is incorrect.")
     user = user_view(row[:-1])
     with db() as connection:
+        # Confirmation or reset may have replaced the password during verification.
+        unchanged = connection.execute(sql(
+            "UPDATE users SET name = name WHERE id = ? AND password_hash = ?"
+        ), (row[0], row[-1])).rowcount
+        if not unchanged:
+            raise HTTPException(401, "Email or password is incorrect.")
         pending = False
         if payload.invitation and user["email_verified"]:
             user = accept_staff_invitation(connection, row[0], payload.email, digest(payload.invitation))
@@ -315,13 +321,27 @@ def _login(payload: Login, request: Request, response: Response):
 
 
 @router.post("/account/verify")
-def verify_email(payload: EmailToken, request: Request, response: Response):
+async def verify_email(payload: PasswordReset, request: Request, response: Response):
+    return await capacity.passwords.call(_verify_email, payload, request, response)
+
+
+def _verify_email(payload: PasswordReset, request: Request, response: Response):
     limit(request, "verify-email", 150)
     limit(request, "verify-email", 5, subject=payload.token)
+    password_hash = PASSWORDS.hash(payload.password)
+    signature, now = digest(payload.token), int(time.time())
     with db() as connection:
+        account = connection.execute(sql("""
+            UPDATE users SET password_hash = ? WHERE id = (
+                SELECT user_id FROM email_verifications WHERE token = ? AND expires > ?
+            ) AND EXISTS (SELECT 1 FROM unverified_emails WHERE user_id = users.id)
+            RETURNING email
+        """), (password_hash, signature, now)).fetchone()
+        if not account:
+            raise HTTPException(400, "This verification link has expired or was already used.")
         row = connection.execute(sql("""
             DELETE FROM email_verifications WHERE token = ? AND expires > ? RETURNING user_id, invitation
-        """), (digest(payload.token), int(time.time()))).fetchone()
+        """), (signature, now)).fetchone()
         if not row:
             raise HTTPException(400, "This verification link has expired or was already used.")
         user_id, invitation = row
@@ -332,7 +352,9 @@ def verify_email(payload: EmailToken, request: Request, response: Response):
                 ORDER BY expires DESC LIMIT 1
             """), (user_id, int(time.time()))).fetchone()
             invitation = pending and pending[0]
-        email = connection.execute(sql("SELECT email FROM users WHERE id = ?"), (user_id,)).fetchone()[0]
+        email = account[0]
+        connection.execute(sql("DELETE FROM account_sessions WHERE user_id = ?"), (user_id,))
+        connection.execute(sql("DELETE FROM password_resets WHERE user_id = ?"), (user_id,))
         connection.execute(sql("DELETE FROM unverified_emails WHERE user_id = ?"), (user_id,))
         connection.execute(sql("DELETE FROM email_verifications WHERE user_id = ?"), (user_id,))
     accepted = None
@@ -359,7 +381,12 @@ def resend_verification(request: Request):
         return {"queued": False}
     with db() as connection:
         if notifications.mail_mode() == "disabled":
-            connection.execute(sql("DELETE FROM unverified_emails WHERE user_id = ?"), (user["id"],))
+            raise HTTPException(503, "Verification email is temporarily unavailable.")
+        pending = connection.execute(sql("""
+            UPDATE users SET name = name WHERE id = ?
+            AND EXISTS (SELECT 1 FROM unverified_emails WHERE user_id = users.id)
+        """), (user["id"],)).rowcount
+        if not pending:
             return {"queued": False}
         return {"queued": request_verification(connection, user["id"], user["email"])}
 
@@ -405,11 +432,17 @@ def _reset_password(payload, request, response):
     limit(request, "reset-password", 150)
     limit(request, "reset-password", 5, subject=payload.token)
     password_hash = PASSWORDS.hash(payload.password)
+    signature, now = digest(payload.token), int(time.time())
     with db() as connection:
         row = connection.execute(sql("""
-            DELETE FROM password_resets WHERE token = ? AND expires > ? RETURNING user_id
-        """), (digest(payload.token), int(time.time()))).fetchone()
-        if not row:
+            UPDATE users SET name = name WHERE id = (
+                SELECT user_id FROM password_resets WHERE token = ? AND expires > ?
+            )
+            RETURNING id
+        """), (signature, now)).fetchone()
+        if not row or not connection.execute(sql(
+            "DELETE FROM password_resets WHERE token = ? AND expires > ? RETURNING user_id"
+        ), (signature, now)).fetchone():
             raise HTTPException(400, "This reset link has expired or was already used.")
         connection.execute(sql("UPDATE users SET password_hash = ? WHERE id = ?"), (password_hash, row[0]))
         connection.execute(sql("DELETE FROM account_sessions WHERE user_id = ?"), (row[0],))
