@@ -21,7 +21,7 @@ Context for Claude Code sessions (local or cloud) working on this fork. The prod
 ```sh
 python -m venv .venv && . .venv/bin/activate   # Windows: .venv/Scripts/python
 pip install -r requirements.txt pytest
-PYTHONPATH=tests python -m pytest -q -p no:cacheprovider tests   # expect 117 passed, 7 skipped (Docker/WASI/Redis tests skip)
+PYTHONPATH=tests python -m pytest -q -p no:cacheprovider tests   # expect 119 passed, 7 skipped (Docker/WASI/Redis tests skip)
 npm ci
 npx tsc --noEmit
 node --test tests/*.test.mts tests/*.test.mjs                    # Node 24 strips TS types
