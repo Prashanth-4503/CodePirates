@@ -379,7 +379,16 @@ def dispatch_notifications(request: Request, readiness: bool = False):
 
 @app.get("/v1/challenges")
 def challenges():
-    return [packed_challenge(record) for record in store.collection("challenges") if record["published"]]
+    # Read one small revision row so published edits invalidate every API replica.
+    identity = [store.challenge_catalog_revision()] if cache.enabled() else None
+    if identity is not None:
+        cached = cache.exchange("catalog", identity)
+        if cached is not None:
+            return cached
+    results = [packed_challenge(record) for record in store.collection("challenges") if record["published"]]
+    if identity is not None and identity[0] == store.challenge_catalog_revision():
+        cache.exchange("catalog", identity, results, ttl=900)
+    return results
 
 @app.post("/v1/drives/{drive_id}/readiness")
 def event_readiness(drive_id: str, request: Request):
@@ -406,6 +415,7 @@ def event_readiness(drive_id: str, request: Request):
     for task in pool.values():
         result = verify_challenge(task)
         cases += result["build_passed"] + result["debug_case_count"]
+    drives.cache_problem_pool(user["workspace_id"], drive_id, pool)
     return {"runner": runner.backend(), "cases": cases, "seconds": round(time.monotonic() - started, 1),
             "database": "PostgreSQL" if store.DATABASE_URL else "SQLite",
             "provider": bool(api_key), "model": model, "email": notifications.mail_mode(),
@@ -459,9 +469,8 @@ def begin_drive(payload: drives.CheckIn, request: Request, response: Response):
 @app.get("/v1/candidate")
 def candidate_workspace(request: Request):
     user = accounts.require_candidate(request)
-    practice = store.collection("challenges")
     attempts = sorted(store.candidate_records(user["id"]), key=lambda row: row["started"], reverse=True)
-    return {"challenges": [packed_challenge(row) for row in practice if row["published"]],
+    return {"challenges": challenges(),
             "attempts": [summary(expire(row), evaluator=False) for row in attempts],
             "training": training.learner_rounds(user["id"])}
 

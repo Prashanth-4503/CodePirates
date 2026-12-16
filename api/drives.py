@@ -16,7 +16,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel, Field
 
-from . import accounts, notifications, proctoring, rubric, store
+from . import cache, accounts, notifications, proctoring, rubric, store
 
 router = APIRouter(prefix="/v1")
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -284,11 +284,31 @@ def invite_candidate(payload: AssessmentInvitation, request: Request):
         code = add_invite(connection, drive_id, candidate, challenge["id"])
         if not user["demo"]:
             notifications.schedule_invitation(connection, code, candidate, challenge["title"], start, end, individual=True)
+    cache_problem_pool(user["workspace_id"], drive_id, json.loads(encoded))
     return drive_view((drive_id, challenge["title"], start, end, encoded), Counter(invited=1))
 
 
 def freeze(pool):
     return json.dumps({key: {**task, "scoring_version": rubric.VERSION} for key, task in pool.items()})
+
+
+def cache_problem_pool(workspace_id, drive_id, pool):
+    # A drive's problem pool is frozen at creation. Its ID identifies that snapshot.
+    cache.exchange("drive", [workspace_id, drive_id], pool, ttl=86400)
+
+
+def problem_pool(connection, workspace_id, drive_id):
+    # Callers first authorize the invitation or workspace using PostgreSQL.
+    cached = cache.exchange("drive", [workspace_id, drive_id])
+    if cached is not None:
+        return cached
+    row = connection.execute(store.sql("SELECT challenges FROM drives WHERE id = ? AND workspace_id = ?"),
+                             (drive_id, workspace_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "Assessment not found.")
+    pool = json.loads(row[0])
+    cache_problem_pool(workspace_id, drive_id, pool)
+    return pool
 
 
 def add_invite(connection, drive_id, candidate, challenge_id):
@@ -348,6 +368,7 @@ def create_drive(request, data, name, opens, closes, challenge_ids):
         if not user["demo"]:
             notifications.schedule_summary(connection, user["workspace_id"], drive_id, name,
                                            end + max(task["minutes"] for task in pool.values()) * 60)
+    cache_problem_pool(user["workspace_id"], drive_id, json.loads(encoded))
     return drive_view((drive_id, name, start, end, encoded), Counter(invited=len(roster)))
 
 
@@ -422,10 +443,10 @@ def reissue(drive_id: str, payload: Reissue, request: Request):
     with store.db() as connection:
         owned_drive(connection, user["workspace_id"], drive_id)
         code, row = find_invite(connection, payload.code)
-        if row[0] != drive_id or row[9] or not row[8]:
+        if row[0] != drive_id or row[8] or not row[7]:
             raise HTTPException(404, "Guest check-in not found.")
         data, revision = connection.execute(store.sql("SELECT data, revision FROM sessions WHERE id = ?"),
-                                            (row[8],)).fetchone()
+                                            (row[7],)).fetchone()
         record = json.loads(data)
         if record["stage"] != "setup" or time.time() >= min(row[4], record["deadline"]):
             raise HTTPException(409, "Only an open system check can be transferred.")
@@ -438,7 +459,7 @@ def reissue(drive_id: str, payload: Reissue, request: Request):
                 "UPDATE sessions SET data = ?, revision = revision + 1 WHERE id = ? AND revision = ?"),
                 (json.dumps(record), record["id"], revision)).rowcount:
             raise HTTPException(409, "The check-in changed. Refresh the roster.")
-        invite_id = accounts.digest(f"assessment_invite:{code}:{json.loads(row[6])['email']}")
+        invite_id = accounts.digest(f"assessment_invite:{code}:{json.loads(row[5])['email']}")
         connection.execute(store.sql("UPDATE email_outbox SET status = 'skipped' WHERE id = ? AND status = 'pending'"),
                            (invite_id,))
     return {"code": code_for_display(replacement)}
@@ -453,7 +474,7 @@ def find_invite(connection, raw):
     if len(code) != 16 or any(char not in CODE_ALPHABET for char in code):
         raise HTTPException(404, "This access code is invalid. Check your invitation and try again.")
     row = connection.execute(store.sql("""
-        SELECT d.id, d.workspace_id, d.name, d.opens, d.closes, d.challenges, i.candidate, i.challenge_id, i.session_id,
+        SELECT d.id, d.workspace_id, d.name, d.opens, d.closes, i.candidate, i.challenge_id, i.session_id,
                t.member_id, m.email, demo.id
         FROM drive_invites i JOIN drives d ON d.id = i.drive_id
         LEFT JOIN training_invites t ON t.code = i.code LEFT JOIN training_members m ON m.id = t.member_id
@@ -494,22 +515,22 @@ def check_in(payload: CheckIn, request: Request, response: Response):
         _, row = find_invite(connection, payload.code)
         device = checkin_device(request, response)
         status = drive_state(row[3], row[4])
-        fair = full_duration(json.loads(row[5]))
+        fair = full_duration(problem_pool(connection, row[1], row[0]))
         setup_opens = row[3] - SETUP_LEAD if fair and proctoring.enabled() else row[3]
         resumable = False
-        if fair and status == "closed" and row[8]:
-            saved = connection.execute(store.sql("SELECT data FROM sessions WHERE id = ?"), (row[8],)).fetchone()
+        if fair and status == "closed" and row[7]:
+            saved = connection.execute(store.sql("SELECT data FROM sessions WHERE id = ?"), (row[7],)).fetchone()
             resumable = bool(saved and can_resume(json.loads(saved[0]), device, time.time()))
-    training = row[9] is not None
+    training = row[8] is not None
     user = accounts.current(request) if training else None
-    identified = not training or bool(training_identity(user, row[10], row[11]))
+    identified = not training or bool(training_identity(user, row[9], row[10]))
     return {"name": row[2], "opens": row[3], "closes": row[4], "status": status,
-            "candidate": json.loads(row[6])["name"] if status == "open" and identified else None,
-            "started": bool(row[8]) if status == "open" and identified else False,
+            "candidate": json.loads(row[5])["name"] if status == "open" and identified else None,
+            "started": bool(row[7]) if status == "open" and identified else False,
             "full_duration": fair, "setup_opens": setup_opens, "can_resume": resumable,
             "early_setup": setup_opens <= time.time() < row[3],
             "training": training, "signed_in": bool(user), "can_start": identified,
-            "verify_email": bool(training and user and user["email"] == row[10] and not user["email_verified"])}
+            "verify_email": bool(training and user and user["email"] == row[9] and not user["email_verified"])}
 
 
 def redeem(payload, request, response, initialize):
@@ -517,8 +538,8 @@ def redeem(payload, request, response, initialize):
     user = accounts.current(request)
     with store.db() as connection:
         code, row = find_invite(connection, payload.code)
-        drive_id, workspace_id, title, opens, closes, challenges, candidate, challenge_id, existing, member_id, email, demo = row
-        pool = json.loads(challenges)
+        drive_id, workspace_id, title, opens, closes, candidate, challenge_id, existing, member_id, email, demo = row
+        pool = problem_pool(connection, workspace_id, drive_id)
         fair = full_duration(pool)
         now = time.time()
         if now < opens and not (fair and proctoring.enabled() and now >= opens - SETUP_LEAD):

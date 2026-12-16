@@ -17,7 +17,7 @@ _local = secrets.token_bytes(32)
 _gate = RecoveryGate()
 _pool = ThreadPoolExecutor(max_workers=12, thread_name_prefix="redis")
 _slots = BoundedSemaphore(12)
-_LIFETIMES = {"reports": 60, "public": 120, "evidence": 900}
+_LIFETIMES = {"reports": 60, "public": 120, "evidence": 900, "catalog": 900, "drive": 86400}
 _TIMEOUT = 0.25
 
 

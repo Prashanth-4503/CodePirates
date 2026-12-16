@@ -168,6 +168,7 @@ def schedule_round(cohort_id: str, payload: RoundPlan, request: Request):
                     }, expires=opens - 900)
         if not user["demo"]:
             notifications.schedule_summary(connection, workspace, drive_id, name, closes, cohort=cohort["name"])
+    drives.cache_problem_pool(workspace, drive_id, json.loads(encoded))
     result = drives.drive_view((drive_id, name, opens, closes, encoded), Counter(invited=len(members)))
     return {**result, "queued": queued, "notices": notices, "advance": advance}
 
